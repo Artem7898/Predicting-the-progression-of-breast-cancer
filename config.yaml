@@ -1,0 +1,5 @@
+# Set demo to false to read the two local CSV files.
+demo: true
+model: ensemble
+train: data/train.csv
+test: data/test.csv

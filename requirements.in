@@ -1,0 +1,17 @@
+numpy
+pandas>=2.2,<3
+scipy
+scikit-learn
+lifelines>=0.30,<0.31
+pydantic>=2,<3
+PyYAML
+types-PyYAML
+pytest
+pytest-cov
+mypy
+ruff
+bandit
+detect-secrets
+pip-audit
+pre-commit
+pandas-stubs>=2.3,<3
