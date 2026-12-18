@@ -2,9 +2,14 @@
 # Run as the unprivileged CI user inside the imported Ubuntu distribution.
 set -euo pipefail
 umask 077
+trap 'echo "::error::WSL2 verification failed at scripts/check-wsl.sh line $LINENO (exit $?)." >&2' ERR
 uname -r
 uname -r | grep -qi 'microsoft.*WSL2'
 test "$(id -u)" -ne 0
+test "$(id -un)" = oncolens
+source /etc/os-release
+test "$ID" = ubuntu
+test "$VERSION_ID" = 24.04
 # Extract into the Linux filesystem so POSIX permissions are meaningful.
 mkdir "$HOME/oncolens"
 tar -xf wsl-source.tar -C "$HOME/oncolens"

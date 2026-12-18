@@ -57,6 +57,12 @@ docker build --secret id=proxy_ca,src=/path/to/approved-ca-bundle.pem -t oncolen
 
 [Проверка Windows в GitHub Actions](../.github/workflows/wsl.yml) отдельно тестирует Python, CLI и локальные запросы из WSL2 и Windows. Для проверки интеграции Docker Desktop нужен дополнительный запуск по инструкции выше.
 
+### Если в CI зависла установка WSL2
+
+На Windows Server 2025 иногда [перестаёт отвечать вся виртуальная машина](https://github.com/actions/runner-images/issues/14938#issuecomment-7313690393). Последняя строка журнала не обязательно указывает причину. В CI мы сверяем SHA-256 образа Ubuntu 24.04 с [зафиксированной версией каталога Microsoft](https://github.com/microsoft/WSL/blob/5901a8a6d052a28795484495a1803fa6d62ee646/distributions/DistributionInfo.json), затем импортируем его в отдельный дистрибутив `OncoLensCI` командой `wsl.exe --import … --version 2`. Дистрибутив по умолчанию на вашем компьютере менять не нужно.
+
+На каждую виртуальную машину отведено 12 минут. Если подготовка не завершилась или машина не вернула результат, задание `retry` выполняет одну попытку на новой машине. Для проверки резервного пути выберите **Actions → Windows WSL2 → Run workflow → Skip the first VM**. Если обычный запуск прошёл, статус **Skipped** у `retry` ожидаем. При ошибке тестов откройте шаг **Test a non-root Linux install, CLI and Windows loopback access**. Итоговая проверка `ubuntu-on-windows` требует успешного выполнения этого шага. Падение тестов не перезапускается автоматически.
+
 ## Изоляция и хранение данных
 
 - [Compose](../compose.yaml) использует сетевой мост проекта и публикует только `127.0.0.1:3000:3000`. Переменная `BCP_CONTAINER_NETWORK=1` разрешает веб-серверу принимать трафик на интерфейсе контейнера. При запуске `bcp serve` вне Docker оставьте её незаданной. Не подключайте к мосту недоверенные контейнеры и не включайте сетевой режим хоста.
