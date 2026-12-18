@@ -241,3 +241,14 @@ outputs/
 # Encrypted outputs and local ownership markers
 *.enc
 .bcp-*
+
+# Local secrets and key material
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
