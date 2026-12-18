@@ -19,7 +19,7 @@ const info=key=>`<button class="info" data-info="${key}" aria-label="${t('help')
 const formatDay=d=>d==null?t('noMedian'):num(d,d<1?2:0)
 const options=(items,selected)=>items.map(([value,name])=>`<option value="${value}" ${selected===value?'selected':''}>${name}</option>`).join('')
 const select=(id,label,items,value)=>`<div class="select"><select id="${id}" aria-label="${t(label)}">${options(items,value)}</select>${icon('down',15)}</div>`
-const cohort=()=>`<span class="badge">${icon(source.demo?'demo':'validation',15)}${t(source.demo?'demo':'loaded')}</span>`
+const cohort=()=>`<span class="badge">${icon(source.demo?'demo':'validation',15)}${t(source.demo?'demo':source.novartis?'novartis':'loaded')}</span>`
 const importButton=()=>account.canImport()
   ? button('import','upload','upload','primary')
   : button('registerForm','register','lock','primary')
@@ -41,6 +41,24 @@ function eligibilityNotice(stats){
     <p>${counts}</p>${t('testHint')}</div>`
 }
 const warning=()=>(maximum()<365?`<div class="warn">${t('caution')}</div>`:'')+eligibilityNotice(data.eligibility)
+function novartisSummary(){
+  const n=data.novartis
+  if(!n)return ''
+  const selected=data.scores.find(row=>row.model===data.model)
+  const ci=[selected.c2_low,selected.c2_high].every(Number.isFinite)
+    ? `<p><b>${t(data.model)} · C₂ · ${t('interval95')} ${num(selected.c2_low,4)}–${num(selected.c2_high,4)}</b> · ${t('heldPredictions')}</p>`
+    : ''
+  return `<aside class="novartis-summary" role="note">
+    <div>${icon('info',18)}<strong>${num(n.files)} CSV · ${t('runFeatures')} ${num(n.features)} · ${t('inactive')} ${num(n.inactive)}</strong>
+      <span>${t('test')} · STUDYTYPE 1 — ${num(n.study1)} · STUDYTYPE 2 — ${num(n.study2)}</span></div>
+    ${ci}<p>${t('novartisScore')} ${t('novartisTime')}</p>
+    <details><summary>${t('novartisShift')}</summary>
+      <p>train.csv · 295 &nbsp; / &nbsp; test.csv · 293</p>
+      <p>${t('novartisCodes')} <b>${num(n.trial_codes)}</b></p>
+      <p>${t('novartisExcluded')}</p>
+    </details>
+  </aside>`
+}
 const featureName=key=>{
   const match=key.match(/^(.+)_D(\d+)$/)
   return match?`${t(match[1])} · ${t('day').toLowerCase()} ${Number(match[2])}`:t(key)
@@ -114,7 +132,13 @@ async function transport(path,options={},binary=false,expected){
   }
   const payload=await res.json()
   signal.throwIfAborted()
-  if(!res.ok)throw Error(payload.error==='model'?'fitError':payload.error)
+  if(!res.ok){
+    if(path.startsWith('novartis-')){
+      const messages={file_size:'novartisSize',model:'novartisFit',features:'novartisFeatures',id_mismatch:'novartisMismatch',values:'novartisValues'}
+      throw Error(messages[payload.error]||payload.error)
+    }
+    throw Error(payload.error==='model'?'fitError':payload.error)
+  }
   return payload
 }
 
@@ -127,14 +151,44 @@ function request(path,first,second,model='ensemble',mode='masked',config){
   return transport(path,{method:'POST',body:new Blob([first,second]),headers},
     path==='export'||path==='report',expected)
 }
+
+// Only the expected relative names cross the loopback connection. Ignore unrelated files.
+const domains=['VS','ECOG','ECG','QS1','QS2','PriorMED','PriorRAD','PriorSUR']
+const novartisNames=['train.csv','test.csv','sample_submission.csv',
+  ...['train','test'].flatMap(split=>domains.map(name=>split+'/'+name+'.csv'))]
+function novartisFiles(selection){
+  const files=new Map()
+  let total=0
+  for(const file of selection){
+    const path=file.webkitRelativePath.split('/').slice(1).join('/')
+    if(!novartisNames.includes(path))continue
+    if(files.has(path))throw Error('novartisFolderError')
+    total+=file.size
+    if(!file.size || file.size>5*1024*1024 || total>32*1024*1024)throw Error('novartisSize')
+    files.set(path,file)
+  }
+  if(files.size!==novartisNames.length)throw Error('novartisFolderError')
+  return {novartis:novartisNames.map(name=>files.get(name)),test:files.get('test.csv'),demo:false}
+}
+
+function analysisRequest(path,files,model,mode='masked'){
+  if(!files.novartis)return request(path,files.train,files.test,model,mode)
+  if(!account.canImport())throw Error('account_required')
+  const sizes=Object.fromEntries(novartisNames.map((name,i)=>[name,files.novartis[i].size]))
+  const headers={'X-File-Sizes':JSON.stringify(sizes),'X-Model':model,'X-Export-Mode':mode}
+  const expected=path==='export'?data.manifest[mode==='masked'?'masked':'submission']:null
+  return transport('novartis-'+path,{method:'POST',body:new Blob(files.novartis),headers},
+    path==='export'||path==='report',expected)
+}
+
 async function analyze(files,model='ensemble'){
-  const {report}=snapshot ? snapshot[model] : await request('analyze',files.train,files.test,model)
+  const {report}=snapshot ? snapshot[model] : await analysisRequest('analyze',files,model)
   // Keep File references for reruns. Obtain full identifiers only on explicit export.
   source=files
   data=report
   data.patients.forEach((p,index)=>p.index=index+1)
   filters=initialFilters()
-  visible=[true,true]
+  visible=[!report.novartis,true]
   horizon=0
 }
 async function demo(){
@@ -161,7 +215,7 @@ async function processAction(fn){
 async function download(mode){
   const file=snapshot
     ? new Blob([snapshot[data.model].csv],{type:'text/csv;charset=utf-8'})
-    : await request('export',source.train,source.test,data.model,mode)
+    : await analysisRequest('export',source,data.model,mode)
   saveFile(file,mode==='masked'?'masked.csv':'submission.csv')
 }
 
@@ -206,12 +260,14 @@ function header(){
 
 function stats(){
   const {count,events,median,scores,patients,model}=data
-  const score=scores.find(row=>row.model===model).score
+  const selected=scores.find(row=>row.model===model)
   const cards=[
     ['total', 'patients',num(count+patients.length),`${t('train')} ${num(count)} <span>·</span> ${t('test')} ${num(patients.length)}`],
     ['events','events',num(100*events/count,1)+'%',`${num(events)} ${t('of')} ${num(count)} ${t('subjects')}`],
     ['median','median',median===null?'—':formatDay(median)+` <small>${t('days')}</small>`,median===null?t('noMedian'):t('toEvent')],
-    ['concordance','concordance',num(score,4),`${t('cv')} <span>·</span> 3-fold`]
+    data.novartis
+      ? ['novartisC','concordance',num(selected.c2,4),`${t('runFolds')} · ${num(data.novartis.folds)}`]
+      : ['concordance','concordance',num(selected.score,4),`${t('cv')} <span>·</span> 3-fold`]
   ]
   return `<section class="stats">${cards.map(([key,symbol,value,label])=>`<article class="panel stat"><div class="stat-icon">${icon(symbol,22)}</div>
     <div class="stat-name">${t(key)}</div><strong>${value}</strong><div class="detail">${label}</div></article>`).join('')}</section>`
@@ -222,11 +278,12 @@ function overview(){
   return `<section class="hero"><div class="wrap">
       ${cohort()}<h1>${t('title')}</h1><p>${t('subtitle')}</p>${actions()}</div></section>
     <div class="wrap main">
-      ${stats()}${warning()}
+      ${stats()}${novartisSummary()}${warning()}
       <section class="charts">
         <article class="panel curve">
           <div class="row"><h2>${t('survival')} ${info('kmInfo')}</h2>${select('period','time',[[0,t('allTime')],...periods],horizon)}</div>
-          <div class="series">${[1,2].map(i=>`<button data-series="${i-1}" aria-pressed="${visible[i-1]}"><i></i>${t('study'+i)}</button>`).join('')}</div>
+          <div class="series">${data.novartis?`<span><i></i>${t('study2')}</span>`:
+            [1,2].map(i=>`<button data-series="${i-1}" aria-pressed="${visible[i-1]}"><i></i>${t('study'+i)}</button>`).join('')}</div>
           <div id="plot" aria-label="${t('km')}"></div><div class="axis-label">${t('time')}</div>
         </article>
         <article class="panel risk">
@@ -270,7 +327,7 @@ function listPatients(){
   if(active)active.closest('th').setAttribute('aria-sort',direction===1?'ascending':'descending')
 }
 function patients(){
-  return `${warning()}<section class="panel table-panel">
+  return `${novartisSummary()}${warning()}<section class="panel table-panel">
     <div class="filters"><label class="search">${icon('search')}<input autocomplete="off" type="search" id="search" placeholder="${t('search')}" aria-label="${t('search')}"></label>
     ${select('study','study',[[0,t('allGroups')],[1,t('study1')],[2,t('study2')]],filters.study)}
     ${select('group','risk',[[-1,t('allRisk')],...levels.map((k,i)=>[i,t(k)])],filters.group)}
@@ -288,12 +345,13 @@ function contributions(values,signed){
 }
 function models(){
   const {scores,model,importance,manifest}=data
-  return `<section class="panel table-panel"><div class="row"><h2>${t('comparison')}</h2></div>
+  const metric=value=>value==null?'—':num(value,6)
+  return `${novartisSummary()}<section class="panel table-panel"><div class="row"><h2>${t('comparison')}</h2></div>
     <div class="scroll"><table><thead><tr><th>${t('model')}</th><th>STUDYTYPE 1</th><th>STUDYTYPE 2</th><th>CV Score</th><th></th></tr></thead>
     <tbody>${scores.map(row=>`<tr class="${model===row.model?'chosen':''}"><td><b>${t(row.model)}</b></td>
-     <td>${num(row.c1,6)}</td><td>${num(row.c2,6)}</td><td><b>${num(row.score,6)}</b></td>
+     <td>${metric(row.c1)}</td><td>${metric(row.c2)}</td><td><b>${metric(row.score)}</b></td>
      <td>${row.model===model?`<span class="link">${icon('check')}${t('selected')}</span>`:button('use-'+row.model,'use',null,'secondary small')}</td></tr>`).join('')}
-    </tbody></table></div><p class="hint">${t('modelHint')}</p>
+    </tbody></table></div><p class="hint">${t(data.novartis?'novartisModels':'modelHint')}</p>
     </section>
     ${snapshot?'':`<section class="panel block research-download">
       <div><h2>${t('researchReport')}</h2><p>${t('researchHint')}</p></div>
@@ -361,10 +419,24 @@ function format(){
     <code>AGE, ECOG, LESIONS, LDH, ALBUMIN, TUMOR_SIZE, CA153, BMI, ER, PR, HER2</code>
     <div class="samples">${['train','test'].map(key=>`<a class="link" download href="/${key}.csv">${icon('download',16)}demo ${key}.csv</a>`).join('')}</div></details>`
 }
-function importData(){
+function importData(novartis){
   if(!account.canImport())return account.actions.registerForm()
-  show(t('upload'),`<p>${t('importHint')}</p>${format()}
-    ${fileInput('train','train.csv')}${fileInput('test','test.csv')}
+  if(modal.open && $('.import-mode') && novartis===Boolean($('#novartis-folder')))return
+  const controls=novartis?`
+    <p>${t('novartisHint')}</p>
+    <details><summary>${t('novartisLayout')}</summary>
+      <p>train.csv, test.csv, sample_submission.csv</p>
+      <b>train/ · test/</b><br><code>${domains.map(name=>name+'.csv').join(', ')}</code>
+    </details>
+    <label class="file">${icon('upload')}<span>${t('novartisFolder')}</span><small>${t('chooseFolder')}</small>
+      <input type="file" id="novartis-folder" webkitdirectory multiple aria-label="${t('novartisFolder')}"></label>
+    <p>${t('novartisScore')}</p>`:
+    `<p>${t('importHint')}</p>${format()}${fileInput('train','train.csv')}${fileInput('test','test.csv')}`
+  show(t('upload'),`<div class="import-mode" role="group" aria-label="${t('upload')}">
+      <button type="button" data-action="standard" aria-pressed="${!novartis}">${t('twoFiles')}</button>
+      <button type="button" data-action="novartis" aria-pressed="${novartis}">${t('novartis')}</button>
+    </div>
+    ${controls}
     <div class="feedback" role="alert"></div>
     <div class="actions">${button('analyze','run','events','primary')}${source.demo?'':button('reset','reset',null,'link')}</div>`)
 }
@@ -388,16 +460,24 @@ const actionsMap={
   ...account?.actions,
   ...benchmark?.actions,
   downloadReport:()=>processAction(async()=>{
-    const file=await request('report',source.train,source.test,data.model)
+    const file=await analysisRequest('report',source,data.model)
     saveFile(file,'report.html')
   }),
-  close:()=>modal.close(),import:importData,all:()=>filters=initialFilters(),
+  close:()=>modal.close(),import:()=>importData(false),all:()=>filters=initialFilters(),
+  standard:()=>importData(false),novartis:()=>importData(true),
   formatExport:exportChoices,
   export:()=>processAction(()=>download('full')),
   maskedExport:()=>processAction(()=>download('masked')),
   help:()=>show('OncoLens',`<p>${t('research')}</p><h3>${t('consult')}</h3><p>${t('helpPrediction')}</p><p>${t('riskInfo')}</p>${format()}<p>${t('notice')}</p>`),
   analyze:()=>processAction(async()=>{
-    await analyze({train:$('#train').files[0],test:$('#test').files[0],demo:false},data.model)
+    const folder=$('#novartis-folder')
+    const files=folder?novartisFiles(folder.files):{train:$('#train').files[0],test:$('#test').files[0],demo:false}
+    if(folder){
+      const feedback=$('dialog .feedback')
+      feedback.className='feedback'
+      feedback.textContent=t('loading')
+    }
+    await analyze(files,data.model)
     backToOverview()
   }),
   reset:()=>processAction(async()=>{await demo();backToOverview()}),
@@ -422,7 +502,7 @@ document.addEventListener('click',e=>{
   const {action,lang:code,patient,info,group,page,sort,series}=element.dataset
   if(code){$('#status').hidden=true;setLanguage(code);render()}
   else if(patient)details(Number(patient))
-  else if(info)show(t(info==='riskInfo'?'distribution':'survival'),`<p>${t(info)}</p>`)
+  else if(info)show(t(info==='riskInfo'?'distribution':'survival'),`<p>${t(info==='kmInfo'&&data.novartis?'novartisKM':info)}</p>`)
   else if(group!==undefined){filters={...initialFilters(),group:Number(group)};location.hash='patients'}
   else if(page){filters.page+=Number(page);listPatients()}
   else if(sort){filters.direction=sort===filters.sort?-filters.direction:1;filters.sort=sort;filters.page=0;listPatients()}
@@ -446,7 +526,18 @@ document.addEventListener('change',e=>{
   if(el.type==='file'||el.id==='alternate'){
     const feedback=$('dialog[open] .feedback')||$('#app .feedback')
     if(feedback)feedback.textContent=''
-    if(el.type==='file'){
+    if(el.id==='novartis-folder'){
+      const label=el.closest('label').querySelector('small')
+      label.textContent=t('chooseFolder')
+      if(!el.files.length)return
+      try{
+        const selection=novartisFiles(el.files)
+        label.textContent='✓ '+num(selection.novartis.length)+' CSV'
+      }catch(error){
+        feedback.className='feedback error'
+        feedback.textContent=errorMessage(error)
+      }
+    }else if(el.type==='file'){
       el.closest('label').querySelector('small').textContent=el.files.length?'✓ '+num(el.files[0].size/1024,1)+' KB':t('choose')
     }else{
       $('#alternate-file').hidden=!el.checked

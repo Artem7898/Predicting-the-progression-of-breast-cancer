@@ -82,7 +82,8 @@ select{appearance:none;position:relative;padding:0 32px 0 12px;width:100%;font-w
 .series button{font-size:12px;font-weight:500;color:var(--body)}
 .series button[aria-pressed=false]{opacity:.42;text-decoration:line-through}
 .series i,.level i,.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;background:#6554ef;flex:none}
-.series button+button i{background:var(--teal)}
+.series span{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--body)}
+.series button+button i,.series span i{background:var(--teal)}
 #plot{height:223px;margin:18px 0 7px;position:relative;cursor:crosshair}
 #plot text{font:12px "Open Sans",sans-serif;fill:#707b91}
 .axis-label{text-align:center;font-size:12px;color:var(--muted)}
@@ -386,3 +387,18 @@ form[data-credentials]>.btn{margin-top:20px;width:100%}
 .research-download{display:flex;align-items:center;gap:16px;flex-wrap:wrap;justify-content:space-between}
 .research-download>div{flex:1;min-width:min(100%,335px)}
 .research-download p{margin:6px 0 0}
+
+/* Keep the two-file import and the Novartis folder mutually exclusive. */
+.import-mode{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#eef0fa;border-radius:12px;padding:4px}
+.import-mode button{font-size:13px;border-radius:9px;min-height:36px;padding:7px;color:var(--body)}
+.import-mode button[aria-pressed=true]{background:white;color:var(--accent);box-shadow:0 1px 4px #24246320}
+.novartis-summary{background:#eeeefe;border:1px solid #dddcfb;border-radius:14px;padding:15px 20px;line-height:1.6;font-size:13px;color:#434f70}
+.novartis-summary>div{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px;color:#4338ae}
+.novartis-summary span{margin-left:auto}
+.novartis-summary p{margin-top:6px}
+.novartis-summary details{margin-top:7px;overflow-wrap:anywhere}
+.novartis-summary summary{cursor:pointer;color:#4338ae;font-weight:600}
+@media(max-width:820px){
+  .novartis-summary{padding:13px 15px}
+  .novartis-summary span{width:100%}
+}

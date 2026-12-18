@@ -264,3 +264,54 @@ def test_container_binding_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "is_file", lambda self: True)
     LocalServer(3000)
     assert hosts == ["0.0.0.0"]  # noqa: S104 - verify explicit container mode
+
+
+def test_novartis_requires_account(port: int) -> None:
+    """Guests cannot send a custom dataset to any multi-table route."""
+    for action in ("analyze", "report", "export"):
+        raw = _request(port, "/api/novartis-" + action, 403, (b"x", b"y"))
+        assert json.loads(raw)["error"] == "account_required"
+
+
+def test_novartis_browser_api(port: int, signed_in: dict[str, str], tmp_path: Path) -> None:
+    """The file manifest is strictly bounded and analysis returns no original IDs."""
+    from test_novartis import sample_files
+
+    inputs = sample_files(n_test=9)
+    body = b"".join(inputs.values())
+    files = (body[:1], body[1:])
+    before = set(tmp_path.rglob("*"))
+    sizes = {key: len(blob) for key, blob in inputs.items()}
+    mapping = json.dumps(sizes)
+    headers = {**signed_in, "X-File-Sizes": mapping}
+    data = _request(port, "/api/novartis-analyze", 200, files, **headers)
+    parsed = json.loads(data)
+    assert set(parsed) == {"report"}
+    report = parsed["report"]
+    assert report["novartis"]["study1"] == 5
+    assert report["scores"][0]["score"] is None
+    html = _request(port, "/api/novartis-report", 200, files, **headers)
+    assert b"Novartis" in html
+    for mode, key in (("full", "submission"), ("masked", "masked")):
+        export = _request(
+            port, "/api/novartis-export", 200, files, **headers, **{"X-Export-Mode": mode}
+        )
+        assert sha256(export).hexdigest() == report["manifest"][key]
+        if mode == "full":
+            result = _request(port, "/api/validate", 200, (inputs["test.csv"], export), **signed_in)
+            assert json.loads(result)["count"] == 9
+            assert all(line.split(b",")[0] not in data + html for line in export.splitlines()[1:])
+        else:
+            assert b"row-00001" in export
+    assert before == set(tmp_path.rglob("*"))
+    malformed = [
+        "null",
+        "not JSON",
+        "x" * 2049,
+        "{}",
+        mapping.replace("test.csv", "other.csv"),
+        mapping[:-1] + ', "train.csv": 1}',
+        *(json.dumps({**sizes, "train.csv": x}) for x in (True, 0, MAX_BYTES + 1, 1)),
+    ]
+    for header in malformed:
+        _request(port, "/api/novartis-analyze", 422, files, **signed_in, **{"X-File-Sizes": header})

@@ -265,10 +265,19 @@ export function benchmarkControls(ui){
 
   function renderSource(){
     const {data,source}=cohort()
+    const choosePair=Boolean(source.novartis && !files)
+    $('#run-start').disabled=choosePair
+    if(choosePair){
+      $('#run-source').innerHTML=`
+        <div class="row"><b>${icon('info',17)}${t('novartis')}</b>
+          ${button('runImport','chooseData',null,'link')}</div>
+        <span class="detail">${t('novartisBenchmark')}</span>`
+      return
+    }
     const name=files?'selectedFiles':source.demo?'demo':'loaded'
     $('#run-source').innerHTML=`
       <div class="row"><b>${icon(files||!source.demo?'validation':'demo',17)}${t(name)}</b>
-        ${files?button('restoreRunSource','useCurrent',null,'link'):account.canImport()
+        ${files?button('restoreRunSource',source.novartis?'clear':'useCurrent',null,'link'):account.canImport()
           ?button('runImport','chooseData',null,'link'):button('registerForm','register',null,'link')}
       </div>
       <span class="detail">${files?`train.csv · ${num(files.train.size/1024,1)} KB · test.csv · ${num(files.test.size/1024,1)} KB`:
@@ -384,6 +393,7 @@ export function benchmarkControls(ui){
       e.preventDefault()
       readForm()
       processAction(async()=>{
+        if(!files && cohort().source.novartis)throw Error('novartisBenchmark')
         const {train,test}=files||cohort().source
         const response=await request('benchmark',train,test,undefined,undefined,config)
         files=baseId=currentId=undefined

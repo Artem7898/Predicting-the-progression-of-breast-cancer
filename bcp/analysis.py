@@ -77,9 +77,9 @@ def _folds(study: Matrix, event: Matrix) -> NDArray[np.int64]:
 
 
 def _predictions(
-    fitted: SurvivalModel, X: Matrix, names: list[str], last_day: float
+    fitted: SurvivalModel, X: Matrix, names: list[str], last_day: float, landmark: float
 ) -> list[dict[str, Any]]:
-    prob = 1 - fitted.survival(X, np.full(len(X), HORIZON_DAYS))
+    prob = 1 - fitted.survival(X, np.full(len(X), HORIZON_DAYS - landmark))
     # Invert the fitted survival curve only over the observed follow-up.
     lo, hi = np.zeros(len(X)), np.full(len(X), last_day)
     reached = fitted.survival(X, hi) <= 0.5
@@ -93,7 +93,7 @@ def _predictions(
     return [
         {
             "risk": float(risk[i]),
-            "day": round(float(hi[i]), 3) if reached[i] else None,
+            "day": round(float(hi[i]) + landmark, 3) if reached[i] else None,
             "prob": float(prob[i]),
             "effects": dict(zip(names, values, strict=True)),
         }
@@ -109,13 +109,16 @@ class Analysis:
     preprocess: FeatureBuilder
     evaluate: Evaluator
     explain: Explainer
+    assign_folds: Callable[[Matrix, Matrix], NDArray[np.int64]] = _folds
+    landmark: float = 0.0
 
     def run(
         self, train: pd.DataFrame, test: pd.DataFrame, features: list[str], model: str
     ) -> dict[str, Any]:
         """Compare pooled out-of-fold scores and refit the requested estimator."""
         if (
-            model not in self.factories
+            not 0 <= self.landmark < HORIZON_DAYS
+            or model not in self.factories
             or not features
             or len(features) != len(set(features))
             or {"USUBJID", "PROGRESS", "PROGRESSDAY", "STUDYTYPE"}.intersection(features)
@@ -126,6 +129,9 @@ class Analysis:
         time, event, study = (
             train[key].to_numpy(dtype=float) for key in ("PROGRESSDAY", "PROGRESS", "STUDYTYPE")
         )
+        # Fit residual survival from the landmark. Displayed days stay baseline-relative.
+        time = time - self.landmark
+        horizon = HORIZON_DAYS - self.landmark
         if (
             not np.isin(study, (1, 2)).all()
             or not np.isin(event, (0, 1)).all()
@@ -135,27 +141,27 @@ class Analysis:
             or np.isinf(other).any()
         ):
             raise ValueError("Invalid analysis data")
-        folds = _folds(study, event)
+        folds = self.assign_folds(study, event)
         out = {name: np.empty(len(X)) for name in self.factories}
         # Retain only pooled, out-of-fold calibration groups. All training folds
         # must support the requested horizon, including the Cox baseline.
         held_prob = np.full(len(X), np.nan)
-        for fold in range(3):
+        for fold in np.unique(folds):
             held = folds == fold
             x_fit, x_hold = self.preprocess(X[~held], X[held])
             for name, factory in self.factories.items():
                 estimator = factory()
                 estimator.fit(x_fit, time[~held], event[~held])
                 out[name][held] = estimator.predict_risk(x_hold)
-                if name == model and time[~held].max() >= HORIZON_DAYS:
-                    held_prob[held] = 1 - estimator.survival(
-                        x_hold, np.full(len(x_hold), HORIZON_DAYS)
-                    )
+                if name == model and time[~held].max() >= horizon:
+                    held_prob[held] = 1 - estimator.survival(x_hold, np.full(len(x_hold), horizon))
         groups: dict[str, list[dict[str, float]]] = {"1": [], "2": []}
         if np.isfinite(held_prob).all():
             for stratum in (1, 2):
                 mask = study == stratum
-                points = calibration(time[mask], event[mask], held_prob[mask], HORIZON_DAYS)
+                if not mask.any():
+                    continue
+                points = calibration(time[mask], event[mask], held_prob[mask], horizon)
                 groups[str(stratum)] = [p for p in points if p["n"] >= MIN_BIN_SIZE]
         scores = [
             {"model": name, **self.evaluate(time, event, risk, study)} for name, risk in out.items()
@@ -168,7 +174,7 @@ class Analysis:
             "calibration": groups,
             "model": model,
             "importance": self.explain(fitted, train_X, features),
-            "patients": _predictions(fitted, test_X, features, float(time.max())),
+            "patients": _predictions(fitted, test_X, features, float(time.max()), self.landmark),
         }
 
 
