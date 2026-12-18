@@ -8,7 +8,9 @@ OncoLens estimates the risk and timing of metastatic breast cancer progression f
 
 ## Interactive demo and video guides
 
-**[Interactive demo · HTML](docs/media/OncoLens-demo.html)** · On GitHub, click **Download raw file** and open the saved HTML file in your browser. It works offline without installation. Explore the survival curves, inspect a synthetic patient record, switch between three models and export 312 sample predictions.
+**[Open the interactive demo in English](https://artem7898.github.io/Predicting-the-progression-of-breast-cancer/?lang=en)** · No download, installation or account required.
+
+Explore survival curves, inspect a synthetic patient record, switch between three models and export 312 sample predictions. To use the demo offline, open [OncoLens-demo.html](docs/media/OncoLens-demo.html) on GitHub, click **Download raw file** and open the saved file in your browser.
 
 The videos walk through the [full local app](QUICKSTART.md), from importing CSV files to comparing benchmark runs and validating `submission.csv`. These steps require the local server. Both guides include [synthesized narration](docs/media/VOICES.md), on-screen captions and highlighted controls in Full HD (1920 × 1080).
 
