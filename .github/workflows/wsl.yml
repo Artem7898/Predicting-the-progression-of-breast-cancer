@@ -6,64 +6,98 @@ on:
       - 'requirements.lock'
       - '.github/workflows/wsl.yml'
       - 'tests/*.py'
+      - 'scripts/check-wsl.sh'
       - 'scripts/pre-push'
       - 'scripts/protect_repository.py'
       - '.gitattributes'
   workflow_dispatch:
+    inputs:
+      exercise_retry:
+        description: Skip the first VM to test the fresh-runner recovery path
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  ubuntu-on-windows:
+  primary:
+    if: ${{ !inputs.exercise_retry }}
     runs-on: windows-2025
-    timeout-minutes: 35
-    steps:
+    # A VM can freeze during WSL2 startup. Step timeouts alone do not cover this.
+    # https://github.com/actions/runner-images/issues/14938
+    timeout-minutes: 12
+    continue-on-error: true
+    outputs:
+      test: ${{ steps.test.outcome }}
+    steps: &wsl_steps
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Export tracked files with the original line endings
+      - name: Download and verify the official Ubuntu 24.04 LTS image
         shell: pwsh
-        run: git archive --format=tar --output=wsl-source.tar HEAD
-      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
-        with:
-          distribution: Ubuntu-24.04
-          wsl-version: '2'
-          use-cache: false
-          wsl-shell-user: oncolens
-          additional-packages: python3-venv ca-certificates curl libgomp1
-      - name: Report the installed distribution and WSL version
-        shell: pwsh
-        run: wsl.exe --list --verbose
-      - name: Test a non-root Linux install, CLI and Windows loopback access
-        shell: wsl-bash {0}
+        timeout-minutes: 4
+        env:
+          # https://github.com/microsoft/WSL/blob/5901a8a6d052a28795484495a1803fa6d62ee646/distributions/DistributionInfo.json
+          UBUNTU_SHA256: 'bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e' # pragma: allowlist secret - public Ubuntu SHA-256
         run: |
-          set -euo pipefail
-          umask 077
-          uname -r
-          uname -r | grep -qi 'microsoft.*WSL2'
-          test "$(id -u)" -ne 0
-          # Extract into the Linux filesystem so POSIX permissions are meaningful.
-          mkdir "$HOME/oncolens"
-          tar -xf wsl-source.tar -C "$HOME/oncolens"
-          cd "$HOME/oncolens"
-          python3 -m venv .venv
-          source .venv/bin/activate
-          python -m pip install --only-binary=:all: --require-hashes -r requirements.lock
-          python -m pip check
-          export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-          python -m pytest --cov=bcp --cov-fail-under=85
-          python -m bcp train --config config.yaml
-          python -m bcp evaluate
-          python -m bcp predict --out submission.csv
-          python -m bcp validate submission.csv
-          python -m bcp serve --port 3000 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          for client in curl curl.exe; do
-            "$client" --noproxy 127.0.0.1 --retry 25 --retry-connrefused --retry-delay 1 \
-              --max-time 10 -fsS http://127.0.0.1:3000/ | grep -F '<title>OncoLens</title>' >/dev/null
-            "$client" --noproxy 127.0.0.1 --max-time 10 -fsS http://127.0.0.1:3000/test.csv \
-              | awk 'NR == 1 && /^USUBJID,STUDYTYPE,/ {ok=1} END {exit !(ok && NR == 313)}'
-            echo "Passed $client loopback check with 312 synthetic records."
-          done
+          $PSNativeCommandUseErrorActionPreference = $true
+          $image = Join-Path $env:RUNNER_TEMP 'ubuntu.wsl'
+          curl.exe --fail --silent --show-error --location --proto '=https' --retry 2 --retry-max-time 180 --max-time 120 --output $image https://releases.ubuntu.com/24.04.5/ubuntu-24.04.5-wsl-amd64.wsl
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $image).Hash -ne $env:UBUNTU_SHA256) {
+            throw 'Ubuntu WSL image checksum mismatch. Refusing to import.'
+          }
+      - name: Import Ubuntu into a dedicated WSL2 distribution
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl.exe --version
+          $image = Join-Path $env:RUNNER_TEMP 'ubuntu.wsl'
+          $location = Join-Path $env:LOCALAPPDATA 'OncoLensCI'
+          New-Item -ItemType Directory -Path $location | Out-Null
+          wsl.exe --import OncoLensCI $location $image --version 2
+          wsl.exe --list --verbose
+          wsl.exe --distribution OncoLensCI --user root --exec uname -r
+      - name: Install prerequisites and create the unprivileged user
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl.exe -d OncoLensCI -u root --exec apt-get -o Acquire::Retries=3 update
+          wsl.exe -d OncoLensCI -u root --exec env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3-venv ca-certificates curl libgomp1
+          wsl.exe -d OncoLensCI -u root --exec useradd --create-home --shell /bin/bash oncolens
+      - name: Test a non-root Linux install, CLI and Windows loopback access
+        id: test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -c core.autocrlf=false archive --format=tar --output=wsl-source.tar HEAD
+          wsl.exe -d OncoLensCI -u oncolens --cd "$env:GITHUB_WORKSPACE" --exec /bin/bash ./scripts/check-wsl.sh
+
+  retry:
+    needs: primary
+    # A missing outcome means the runner never reported back. A failed test is final.
+    if: ${{ !cancelled() && (needs.primary.outputs.test == '' || needs.primary.outputs.test == 'skipped') }}
+    runs-on: windows-2025
+    timeout-minutes: 12
+    outputs:
+      test: ${{ steps.test.outcome }}
+    steps: *wsl_steps
+
+  ubuntu-on-windows:
+    needs: [primary, retry]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require a completed WSL2 test suite
+        env:
+          FIRST: ${{ needs.primary.outputs.test }}
+          SECOND: ${{ needs.retry.outputs.test }}
+        run: |
+          echo "WSL2 test outcomes: primary=${FIRST:-unreported}, retry=${SECOND:-unreported}"
+          if [[ "$FIRST" == success ]]; then exit 0; fi
+          if [[ -z "$FIRST" || "$FIRST" == skipped ]] && [[ "$SECOND" == success ]]; then exit 0; fi
+          echo '::error::No successful WSL2 test. Inspect the Windows job logs.'
+          exit 1
