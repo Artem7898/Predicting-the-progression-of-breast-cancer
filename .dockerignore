@@ -1,0 +1,9 @@
+**
+!requirements.lock
+!config.yaml
+!bcp/*.py
+!bcp/web/*.js
+!bcp/web/*.css
+!bcp/web/index.html
+!bcp/web/logo.svg
+!bcp/web/cells.webp

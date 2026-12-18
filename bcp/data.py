@@ -66,7 +66,7 @@ def read_table(content: bytes) -> tuple[list[str], list[list[str]]]:
     try:
         reader = csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), strict=True)
         header = next(reader, [])
-        if len(header) > MAX_FEATURES + 4:
+        if len(header) > MAX_FEATURES + 4 + int("ENTRY_YEAR" in header):
             raise InputError("file_size")
         if not header or "" in header or len(header) != len(set(header)):
             raise InputError("schema")
@@ -126,7 +126,13 @@ def _include(name: str) -> bool:
 
 
 def _cohort(content: bytes, *, training: bool) -> tuple[pd.DataFrame, list[str]]:
-    header, rows = read_table(content)
+    return parse_cohort(*read_table(content), training=training)
+
+
+def parse_cohort(
+    header: list[str], rows: list[list[str]], *, training: bool
+) -> tuple[pd.DataFrame, list[str]]:
+    """Validate one rectangular table after removing any split-only metadata."""
     ids = _identifiers(header, rows)
     fields = ["STUDYTYPE", "PROGRESS", "PROGRESSDAY"] if training else ["STUDYTYPE"]
     indexes = {name: i for i, name in enumerate(header)}

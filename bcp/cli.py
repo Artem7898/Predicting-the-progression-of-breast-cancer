@@ -119,6 +119,25 @@ def _parser() -> argparse.ArgumentParser:
     validate = commands.add_parser("validate", help="Check a submission against test IDs")
     validate.add_argument("submission")
     validate.add_argument("--test", help="Override the last run's test file")
+    bench = commands.add_parser("benchmark", help="Nested survival CV and calibration")
+    source = bench.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--public", metavar="DIRECTORY", help="Directory with pinned gbsg.csv and rotterdam.csv"
+    )
+    source.add_argument("--train", help="Training CSV with optional ENTRY_YEAR")
+    bench.add_argument("--folds", type=int, default=5)
+    bench.add_argument("--repeats", type=int, default=5)
+    bench.add_argument("--inner", type=int, default=2)
+    bench.add_argument("--jobs", type=int, choices=range(1, 5), default=1)
+    bench.add_argument("--bootstrap", type=int, default=1000)
+    bench.add_argument("--horizon", type=float, default=365, help="Days since baseline")
+    bench.add_argument("--cutoff-year", type=int, help="First calendar year in holdout")
+    bench.add_argument("--imputation", choices=("median", "knn"), default="median")
+    bench.add_argument("--test", help="Optional test CSV for a refit and submission")
+    bench.add_argument(
+        "--export-model",
+        help="Select cox, aft, ensemble, elastic, gbsa, rsf, xgb, cox_adjusted, cox_separate or cox_ranked",
+    )
     serve = commands.add_parser("serve", help="Start the local web app")
     serve.add_argument("--port", type=int, default=3000)
     return parser
@@ -137,6 +156,10 @@ def main(argv: list[str] | None = None) -> int:
             if not 1 <= args.port <= 65535:
                 raise ValueError("Invalid port")
             serve(args.port)
+        elif args.action == "benchmark":
+            from bcp.benchmark import execute
+
+            execute(args)
         elif args.action == "train":
             _print_scores(_train(args.config))
         elif args.action == "evaluate":

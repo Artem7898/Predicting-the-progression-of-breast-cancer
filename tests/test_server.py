@@ -16,8 +16,10 @@ from bcp.submission import validate_submission
 
 
 @pytest.fixture
-def port() -> Iterator[int]:
+def port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     """Use a fresh OS-assigned port, with deterministic cleanup after each test."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("BCP_SESSION_TOKEN", raising=False)
     with LocalServer(0) as server:
         worker = Thread(target=server.serve_forever, args=(0.01,))
         worker.start()
@@ -48,7 +50,11 @@ def _request(
             assert response.headers["Cache-Control"] == "no-store"
             assert response.headers["Referrer-Policy"] == "no-referrer"
             assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
-            assert "connect-src 'self'" in response.headers["Content-Security-Policy"]
+            policy = response.headers["Content-Security-Policy"]
+            assert "connect-src 'self'" in policy
+            assert "script-src 'self'" in policy and "style-src 'self'" in policy
+            assert "frame-ancestors 'none'" in policy and "unsafe-inline" not in policy
+            assert response.headers["X-Frame-Options"] == "DENY"
             content = response.read()
             assert int(response.headers["Content-Length"]) == len(content)
             return content
@@ -139,3 +145,61 @@ def test_serve_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(LocalServer, "serve_forever", interrupt)
     serve(0)
+
+
+def test_rebinding_protection(port: int) -> None:
+    """Loopback sockets must still require the exact host, port and browser origin."""
+    for host in (
+        "localhost",
+        f"unrelated.example:{port}",
+        f"localhost.example:{port}",
+        f"127.0.0.1:{port + 1}",
+    ):
+        _request(port, "/api/session", 403, Host=host)
+        _request(
+            port,
+            "/api/analyze",
+            403,
+            demo_data(),
+            Host=host,
+            Origin=f"http://{host}",
+            **{"X-Forwarded-Host": f"localhost:{port}"},
+        )
+    for origin in ("null", f"http://localhost:{port}", f"https://127.0.0.1:{port}"):
+        _request(port, "/api/analyze", 403, demo_data(), Origin=origin)
+    _request(port, "/api/session", 403, None, **{"Sec-Fetch-Site": "cross-site"})
+    connection = HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.putrequest("GET", "/")
+        connection.putheader("Host", f"localhost:{port}")
+        connection.endheaders()
+        with connection.getresponse() as response:
+            assert response.status == 403
+    finally:
+        connection.close()
+
+
+def test_masked_export_is_opt_in_and_private(port: int) -> None:
+    """Mask by unique row number. Compare predictions to the unchanged full export."""
+    train, test = demo_data()
+    files = train, test
+    masked = {"X-Export-Mode": "masked"}
+    response = _request(port, "/api/analyze", 200, files, **masked)
+    report = json.loads(response)
+    exported = _request(port, "/api/export", 200, files, **masked)
+    assert report["csv"].encode() == exported
+    full = _request(port, "/api/export", 200, files, **{"X-Export-Mode": "full"})
+    assert report["report"]["manifest"]["submission"] == sha256(full).hexdigest()
+    assert report["report"]["manifest"]["masked"] == sha256(exported).hexdigest()
+    assert exported.splitlines()[0] == b"USUBJID,prediction"
+    for number, (original, protected) in enumerate(
+        zip(full.splitlines()[1:], exported.splitlines()[1:], strict=True), start=1
+    ):
+        identifier, risk = original.split(b",")
+        assert identifier not in response
+        assert protected == f"row-{number:05d},".encode() + risk
+    collision = b"USUBJID,STUDYTYPE,AGE,ECOG,LESIONS,LDH_D30,ALBUMIN_D60,TUMOR_SIZE_D90\nrow-00001,1,50,0,2,11,3,5"
+    other = _request(port, "/api/export", 200, (train, collision), **masked)
+    assert b"row-00001" not in other
+    _request(port, "/api/export", 422, files, **{"X-Export-Mode": "unknown"})
+    _request(port, "/api/validate", 422, (test, exported))
