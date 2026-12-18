@@ -6,6 +6,9 @@ on:
       - 'requirements.lock'
       - '.github/workflows/wsl.yml'
       - 'tests/*.py'
+      - 'scripts/pre-push'
+      - 'scripts/protect_repository.py'
+      - '.gitattributes'
   workflow_dispatch:
 
 permissions:
