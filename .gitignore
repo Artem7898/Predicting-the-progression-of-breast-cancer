@@ -237,3 +237,7 @@ outputs/
 *.zip
 *.ndjson
 *.jsonl
+
+# Encrypted outputs and local ownership markers
+*.enc
+.bcp-*

@@ -5,7 +5,7 @@ repos:
         name: Block input files, patient data and model artifacts
         entry: 'Private data and generated artifacts must stay outside Git'
         language: fail
-        files: '(?i)(^|/)(data|artifacts|reports|outputs)/|\.(csv|tsv|xlsx?|parquet|pkl|joblib|jsonl?|ndjson|zip|onnx|feather|dcm|sav|sas7bdat|rds|sqlite|db)(\.gz)?$'
+        files: '(?i)(^|/)(data|artifacts|reports|outputs)/|(^|/)\.bcp-|\.(enc|csv|tsv|xlsx?|parquet|pkl|joblib|jsonl?|ndjson|zip|onnx|feather|dcm|sav|sas7bdat|rds|sqlite|db)(\.gz)?$'
       - id: secrets
         name: Detect secrets offline
         entry: detect-secrets-hook --no-verify

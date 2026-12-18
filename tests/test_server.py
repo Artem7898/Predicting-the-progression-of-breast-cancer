@@ -1,6 +1,7 @@
 """Exercise the offline app through real loopback requests and synthetic CSVs."""
 
 import json
+import secrets
 from collections.abc import Iterator
 from hashlib import sha256
 from http.client import HTTPConnection
@@ -28,6 +29,24 @@ def port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
         finally:
             server.shutdown()
             worker.join()
+
+
+@pytest.fixture
+def signed_in(port: int) -> dict[str, str]:
+    """Authenticate uploads of any non-bundled files through the actual HTTP route."""
+    connection = HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        connection.request(
+            "POST",
+            "/api/register",
+            json.dumps({"username": "local", "password": secrets.token_urlsafe()}),
+            {"X-OncoLens": "1", "Content-Type": "application/json"},
+        )
+        with connection.getresponse() as result:
+            assert result.status == 200 and json.loads(result.read())["canImport"]
+            return {"Cookie": result.headers["Set-Cookie"].split(";")[0]}
+    finally:
+        connection.close()
 
 
 def _request(
@@ -75,10 +94,10 @@ def test_assets_and_origin(port: int) -> None:
 
 
 def test_analysis_and_validation(
-    port: int, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    port: int, capsys: pytest.CaptureFixture[str], tmp_path: Path, signed_in: dict[str, str]
 ) -> None:
     """Verify masks, both survival curves, hashes and CSV revalidation without disk I/O."""
-    monkeypatch.chdir(tmp_path)
+    before = set(tmp_path.rglob("*"))
     train = (
         b"USUBJID,STUDYTYPE,AGE,PROGRESSDAY,PROGRESS\n"
         b"TRAINDEMO1,1,52,110,1\nTRAINDEMO2,1,58,110,0\n"
@@ -94,6 +113,7 @@ def test_analysis_and_validation(
         (train, test),
         Origin=f"http://127.0.0.1:{port}",
         **{"X-Model": "cox"},
+        **signed_in,
     )
     result = json.loads(body)
     submission = result["csv"].encode()
@@ -109,25 +129,27 @@ def test_analysis_and_validation(
         "submission": sha256(submission).hexdigest(),
     }
     validate_submission(submission, ["TESTDEMO1234", "ZZ"])
-    verified = _request(port, "/api/validate", files=(test, submission))
+    verified = _request(port, "/api/validate", files=(test, submission), **signed_in)
     assert json.loads(verified) == {"count": 2}
     captured = capsys.readouterr()
     for uid in ("TESTDEMO1234", "TRAINDEMO1", "ZZ"):
         assert uid not in json.dumps(report) + captured.err + captured.out
-    assert not list(tmp_path.iterdir())
+    assert set(tmp_path.rglob("*")) == before
 
 
-def test_safe_errors(port: int, capsys: pytest.CaptureFixture[str]) -> None:
+def test_safe_errors(
+    port: int, signed_in: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
     """Return bounded error codes without echoing fields or logging the request."""
     first = b"USUBJID\nPRIVATE0000\n"
     second = b"USUBJID,prediction\nPRIVATE0000,private_value\n"
-    response = _request(port, "/api/validate", 422, (first, second))
+    response = _request(port, "/api/validate", 422, (first, second), **signed_in)
     assert json.loads(response) == {"error": "prediction"}
-    response = _request(port, "/api/analyze", 422, demo_data(), **{"X-Model": "bad"})
+    response = _request(port, "/api/analyze", 422, demo_data(), **signed_in, **{"X-Model": "bad"})
     assert json.loads(response) == {"error": "model"}
     for split in (0, MAX_BYTES + 1, len(first + second)):
         response = _request(
-            port, "/api/analyze", 422, (first, second), **{"X-First-Bytes": str(split)}
+            port, "/api/analyze", 422, (first, second), **signed_in, **{"X-First-Bytes": str(split)}
         )
         assert json.loads(response) == {"error": "file_size"}
     _request(port, "/PRIVATE0000", 404)
@@ -179,16 +201,16 @@ def test_rebinding_protection(port: int) -> None:
         connection.close()
 
 
-def test_masked_export_is_opt_in_and_private(port: int) -> None:
+def test_masked_export_is_opt_in_and_private(port: int, signed_in: dict[str, str]) -> None:
     """Mask by unique row number. Compare predictions to the unchanged full export."""
     train, test = demo_data()
     files = train, test
     masked = {"X-Export-Mode": "masked"}
-    response = _request(port, "/api/analyze", 200, files, **masked)
+    response = _request(port, "/api/analyze", 200, files, **signed_in, **masked)
     report = json.loads(response)
-    exported = _request(port, "/api/export", 200, files, **masked)
+    exported = _request(port, "/api/export", 200, files, **signed_in, **masked)
     assert report["csv"].encode() == exported
-    full = _request(port, "/api/export", 200, files, **{"X-Export-Mode": "full"})
+    full = _request(port, "/api/export", 200, files, **signed_in, **{"X-Export-Mode": "full"})
     assert report["report"]["manifest"]["submission"] == sha256(full).hexdigest()
     assert report["report"]["manifest"]["masked"] == sha256(exported).hexdigest()
     assert exported.splitlines()[0] == b"USUBJID,prediction"
@@ -199,7 +221,46 @@ def test_masked_export_is_opt_in_and_private(port: int) -> None:
         assert identifier not in response
         assert protected == f"row-{number:05d},".encode() + risk
     collision = b"USUBJID,STUDYTYPE,AGE,ECOG,LESIONS,LDH_D30,ALBUMIN_D60,TUMOR_SIZE_D90\nrow-00001,1,50,0,2,11,3,5"
-    other = _request(port, "/api/export", 200, (train, collision), **masked)
+    other = _request(port, "/api/export", 200, (train, collision), **signed_in, **masked)
     assert b"row-00001" not in other
-    _request(port, "/api/export", 422, files, **{"X-Export-Mode": "unknown"})
-    _request(port, "/api/validate", 422, (test, exported))
+    _request(port, "/api/export", 422, files, **signed_in, **{"X-Export-Mode": "unknown"})
+    _request(port, "/api/validate", 422, (test, exported), **signed_in)
+
+
+def test_guest_only_bundled_data(port: int) -> None:
+    """A session token alone and caller-supplied demo labels never grant import access."""
+    train, test = demo_data()
+    assert not json.loads(_request(port, "/api/session"))["canImport"]
+    for route in ("analyze", "export", "benchmark", "report", "validate"):
+        response = _request(port, "/api/" + route, 403, (train + b"\n", test), **{"X-Demo": "true"})
+        assert json.loads(response) == {"error": "account_required"}
+    assert b"<!doctype html>" in _request(port, "/api/report", files=(train, test))
+    assert _request(port, "/benchmark.js")
+    assert _request(port, "/benchmark.css")
+    assert json.loads(_request(port, "/api/runs")) == {"runs": [], "encrypted": False}
+
+
+def test_launch_config_validation(port: int) -> None:
+    for malformed in ("[]", '{"model":"invalid"}', '{"folds":true}', '{"output":"external"}'):
+        result = _request(port, "/api/benchmark", 422, demo_data(), **{"X-Benchmark": malformed})
+        assert json.loads(result)["error"] == "benchmark_config"
+
+
+def test_container_binding_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BCP_CONTAINER_NETWORK", "1")
+    from http.server import ThreadingHTTPServer
+
+    hosts = []
+
+    def capture_binding(
+        self: ThreadingHTTPServer, address: tuple[str, int], handler: object
+    ) -> None:
+        hosts.append(address[0])
+
+    monkeypatch.setattr(ThreadingHTTPServer, "__init__", capture_binding)
+    monkeypatch.setattr(Path, "is_file", lambda self: False)
+    with pytest.raises(ValueError, match="requires Docker"):
+        LocalServer(3000)
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    LocalServer(3000)
+    assert hosts == ["0.0.0.0"]  # noqa: S104 - verify explicit container mode

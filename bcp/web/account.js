@@ -57,7 +57,7 @@ export function accountControls({button, show, notify, processAction, wipe, refr
     try {
       const next = await accountRequest('session')
       if (id !== generation) return
-      const changed = !session || ['account','tokenRequired','authenticated','username']
+      const changed = !session || ['account','tokenRequired','authenticated','username','canImport']
         .some(key=>session[key] !== next[key])
       remember(next)
       if (changed) await refresh()
@@ -160,10 +160,11 @@ export function accountControls({button, show, notify, processAction, wipe, refr
   return {
     sync, reset, loginPage,
     locked: ()=>!session?.authenticated,
+    canImport: ()=>Boolean(session?.canImport),
     actions: {
       retry: reset,
       account: settings,
-      registerForm: ()=>show(t('register'),`<p>${t('credentialHint')}</p>${credentials('register',session)}`),
+      registerForm: ()=>show(t('register'),`<p>${t('guestOnly')}</p><p>${t('credentialHint')}</p>${credentials('register',session)}`),
       deleteForm: ()=>show(t('delete'),`<p class="warn">${t('deleteHint')}</p>${credentials('delete',session)}`),
       clearForm: ()=>show(t('clearData'),`<p>${t('clearHint')}</p><div class="feedback" role="alert"></div>
         <div class="actions">${button('wipe','clearData','trash','danger')}${button('close','cancel')}</div>`),

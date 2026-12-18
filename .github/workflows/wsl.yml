@@ -1,0 +1,66 @@
+name: Windows WSL2
+on:
+  push:
+    paths:
+      - 'bcp/**'
+      - 'requirements.lock'
+      - '.github/workflows/wsl.yml'
+      - 'tests/*.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-on-windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Export tracked files with the original line endings
+        shell: pwsh
+        run: git archive --format=tar --output=wsl-source.tar HEAD
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: '2'
+          use-cache: false
+          wsl-shell-user: oncolens
+          additional-packages: python3-venv ca-certificates curl libgomp1
+      - name: Report the installed distribution and WSL version
+        shell: pwsh
+        run: wsl.exe --list --verbose
+      - name: Test a non-root Linux install, CLI and Windows loopback access
+        shell: wsl-bash {0}
+        run: |
+          set -euo pipefail
+          umask 077
+          uname -r
+          uname -r | grep -qi 'microsoft.*WSL2'
+          test "$(id -u)" -ne 0
+          # Extract into the Linux filesystem so POSIX permissions are meaningful.
+          mkdir "$HOME/oncolens"
+          tar -xf wsl-source.tar -C "$HOME/oncolens"
+          cd "$HOME/oncolens"
+          python3 -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --only-binary=:all: --require-hashes -r requirements.lock
+          python -m pip check
+          export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+          python -m pytest --cov=bcp --cov-fail-under=85
+          python -m bcp train --config config.yaml
+          python -m bcp evaluate
+          python -m bcp predict --out submission.csv
+          python -m bcp validate submission.csv
+          python -m bcp serve --port 3000 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for client in curl curl.exe; do
+            "$client" --noproxy 127.0.0.1 --retry 25 --retry-connrefused --retry-delay 1 \
+              --max-time 10 -fsS http://127.0.0.1:3000/ | grep -F '<title>OncoLens</title>' >/dev/null
+            "$client" --noproxy 127.0.0.1 --max-time 10 -fsS http://127.0.0.1:3000/test.csv \
+              | awk 'NR == 1 && /^USUBJID,STUDYTYPE,/ {ok=1} END {exit !(ok && NR == 313)}'
+            echo "Passed $client loopback check with 312 synthetic records."
+          done

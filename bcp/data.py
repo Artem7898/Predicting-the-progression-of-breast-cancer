@@ -59,6 +59,12 @@ class _Outcome(_Subject):
     PROGRESSDAY: float = Field(gt=0)
 
 
+class _TestFollowUp(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    day: float | None = Field(gt=0)
+    event: int | None = Field(ge=0, le=1)
+
+
 def read_table(content: bytes) -> tuple[list[str], list[list[str]]]:
     """Read a bounded rectangular UTF-8 file, optionally with a byte order mark."""
     if len(content) > MAX_BYTES:
@@ -112,6 +118,42 @@ def test_ids(content: bytes) -> list[str]:
     return _identifiers(*read_table(content))
 
 
+def _eligibility(header: list[str], rows: list[list[str]]) -> dict[str, int] | None:
+    if "PROGRESSDAY" not in header:
+        if "PROGRESS" in header:
+            raise InputError("schema")
+        return None
+    day = header.index("PROGRESSDAY")
+    event = header.index("PROGRESS") if "PROGRESS" in header else None
+    counts = {"early": 0, "events": 0, "censored": 0, "unknown": 0, "missing": 0}
+    try:
+        for row in rows:
+            follow_up = _TestFollowUp.model_validate(
+                {
+                    "day": row[day] or None,
+                    "event": (row[event] or None) if event is not None else None,
+                }
+            )
+            if follow_up.day is None:
+                counts["missing"] += 1
+            elif follow_up.day < CUTOFF_DAY:
+                counts["early"] += 1
+                if follow_up.event is None:
+                    counts["unknown"] += 1
+                else:
+                    counts["events" if follow_up.event else "censored"] += 1
+    except ValidationError:
+        raise InputError("values") from None
+    return counts
+
+
+def test_eligibility(raw: bytes) -> dict[str, int] | None:
+    """Count follow-up ending before day 99, without identifying or excluding rows."""
+    header, rows = read_table(raw)
+    _identifiers(header, rows)
+    return _eligibility(header, rows)
+
+
 def _include(name: str) -> bool:
     if name in BASELINE:
         return True
@@ -138,7 +180,12 @@ def parse_cohort(
     indexes = {name: i for i, name in enumerate(header)}
     if not set(fields).issubset(indexes):
         raise InputError("schema")
-    candidates = [name for name in header if name not in fields and name != "USUBJID"]
+    if not training:
+        # Validate optional test follow-up separately. Even a blank field must
+        # never create a predictor or a missingness indicator in the model.
+        _eligibility(header, rows)
+    metadata = {"USUBJID", "STUDYTYPE", "PROGRESSDAY", "PROGRESS"}
+    candidates = [name for name in header if name not in metadata]
     if len(candidates) > MAX_FEATURES:
         raise InputError("file_size")
     # Filter names before reading any measurement, including for imputation.

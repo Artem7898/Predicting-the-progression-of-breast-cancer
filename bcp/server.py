@@ -1,4 +1,4 @@
-"""Loopback HTTP interface. No uploads or predictions are written to disk."""
+"""Private HTTP interface. Only explicit benchmark jobs persist research results."""
 
 import hashlib
 import json
@@ -6,18 +6,25 @@ import os
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
+from pydantic import ValidationError
+
 from bcp.auth import SESSION_SECONDS, Access, AccountError
+from bcp.clinical_report import clinical_html
 from bcp.data import MAX_BYTES, InputError, test_ids
 from bcp.demo import demo_data
+from bcp.jobs import Choice, RunQueue
 from bcp.pipeline import Pipeline
-from bcp.submission import make_submission, validate_submission
+from bcp.submission import masked_submission, validate_submission
 
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/benchmark.js": ("benchmark.js", "text/javascript"),
+    "/benchmark.css": ("benchmark.css", "text/css"),
     "/account.js": ("account.js", "text/javascript"),
     "/locale.js": ("locale.js", "text/javascript"),
     "/graphics.js": ("graphics.js", "text/javascript"),
@@ -27,24 +34,26 @@ _ASSETS = {
 _ACTIONS = frozenset({"login", "register", "logout", "clear", "delete"})
 
 
-def _aliases(ids: list[str]) -> list[str]:
-    # A source dataset may already use row-00001-style identifiers. Choose a
-    # disjoint prefix even then, preserving row order without a persisted map.
-    used = {identifier.rpartition("-")[0] for identifier in ids}
-    prefix = "row"
-    for counter in range(len(used) + 1):
-        if prefix not in used:
-            break
-        prefix = f"row{counter}"
-    return [f"{prefix}-{i:05d}" for i in range(1, len(ids) + 1)]
-
-
 class LocalServer(ThreadingHTTPServer):
     """Restrict access to the loopback interface and suppress tracebacks."""
 
     def __init__(self, port: int) -> None:
-        self.access = Access()
-        super().__init__(("127.0.0.1", port), Handler)
+        self.runs = RunQueue()
+        self.access = Access(on_delete=self.runs.forget)
+        self.lifecycle = Lock()
+        # Docker bridge mode is explicitly enabled only in the Compose service.
+        # The host side publishes 127.0.0.1, never an unrestricted host port.
+        host = "127.0.0.1"
+        if os.getenv("BCP_CONTAINER_NETWORK") == "1":
+            if not Path("/.dockerenv").is_file():
+                raise ValueError("Bridge mode requires Docker")
+            host = "0.0.0.0"  # noqa: S104  # nosec B104
+        super().__init__((host, port), Handler)
+
+    def server_close(self) -> None:
+        """Cancel work and release in-memory uploads on shutdown."""
+        self.runs.close()
+        super().server_close()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         """Do not print requests or errors containing private inputs."""
@@ -128,9 +137,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, (Path(__file__).parent / "web" / name).read_bytes(), mime)
         elif self.path in ("/train.csv", "/test.csv"):
             self._send(200, demo_data()[int(self.path == "/test.csv")], "text/csv")
-        elif self.path == "/api/session":
+        elif self.path in ("/api/session", "/api/runs"):
             try:
-                self._json(self.server.access.handle("session", self._cookie())[0])
+                cookie = self._cookie()
+                if self.path == "/api/session":
+                    self._json(self.server.access.handle("session", cookie)[0])
+                else:
+                    owner = self._owner(cookie)
+                    result = self.server.runs.listing(owner)
+                    self._verify(cookie, owner)
+                    self._json(result)
+            except (ValueError, OSError):
+                self._json({"error": "storage"}, 503)
             except AccountError as exc:
                 self._json({"error": exc.code}, exc.status)
         else:
@@ -145,35 +163,70 @@ class Handler(BaseHTTPRequestHandler):
             raise InputError("csv")
         return body[:split], body[split:]
 
+    def _owner(self, cookie: str) -> str:
+        return str(self.server.access.handle("authorize", cookie)[0]["owner"])
+
+    def _verify(self, cookie: str, owner: str) -> None:
+        if self._owner(cookie) != owner:
+            raise AccountError("unauthorized", 401)
+
+    def _job_action(self, action: str, cookie: str, payload: bytes) -> None:
+        owner = self._owner(cookie)
+        try:
+            choice = Choice.model_validate_json(payload)
+        except ValidationError:
+            raise InputError("benchmark_config") from None
+        if action == "cancel":
+            self.server.runs.cancel(owner, choice.id)
+            self._json({"ok": True})
+        else:
+            body, mime, filename = self.server.runs.download(owner, choice)
+            self._verify(cookie, owner)
+            self._send(200, body, mime + "; charset=utf-8", filename)
+
     def _study(self, action: str, cookie: str, size: int) -> None:
-        if action not in ("analyze", "validate", "export"):
+        if action not in ("analyze", "validate", "export", "benchmark", "report"):
             self._json({"error": "missing"}, 404)
             return
-        state, _ = self.server.access.handle("authorize", cookie)
+        owner = self._owner(cookie)
         first, second = self._inputs(size)
+        if owner == "guest":
+            # Never trust a caller-provided demo flag. A standalone validation
+            # can compare only to the bundled synthetic reference.
+            allowed = (
+                first == demo_data()[1] if action == "validate" else (first, second) == demo_data()
+            )
+            if not allowed:
+                raise AccountError("account_required", 403)
         if action == "validate":
             ids = test_ids(first)
             validate_submission(second, ids)
+            self._verify(cookie, owner)
             self._json({"count": len(ids)})
             return
-        # Legacy API clients may omit the header. New browser requests opt into
-        # masking, obtaining a full submission only at explicit download time.
+        if action == "benchmark":
+            options = self.headers.get_all("X-Benchmark", ["{}"])
+            if len(options) != 1 or len(options[0]) > 2048:
+                raise InputError("benchmark_config")
+            with self.server.lifecycle:
+                self._verify(cookie, owner)
+                key = self.server.runs.submit(owner, first, second, options[0])
+            self._json({"id": key})
+            return
         modes = self.headers.get_all("X-Export-Mode", ["full"])
         if modes not in (["full"], ["masked"]):
             raise InputError("export_mode")
-        masked = modes == ["masked"]
         report, submission = Pipeline().run(first, second, self.headers.get("X-Model", "ensemble"))
+        if action == "report":
+            html = clinical_html(report, first)
+            self._verify(cookie, owner)
+            self._send(200, html, "text/html; charset=utf-8", "report.html")
+            return
+        masked = modes == ["masked"]
         if masked:
-            patients = report["patients"]
-            submission = make_submission(
-                _aliases(test_ids(second)),
-                [p["risk"] for p in patients],
-            )
+            submission = masked_submission(submission)
             report["manifest"]["masked"] = hashlib.sha256(submission).hexdigest()
-        # Logout or credential changes during analysis invalidate this response.
-        current, _ = self.server.access.handle("authorize", cookie)
-        if state["account"] != current["account"]:
-            raise AccountError("unauthorized", 401)
+        self._verify(cookie, owner)
         if action == "export":
             name = "masked.csv" if masked else "submission.csv"
             self._send(200, submission, "text/csv; charset=utf-8", name)
@@ -194,12 +247,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             cookie = self._cookie()
             size = int(self.headers["Content-Length"])
-            if action in _ACTIONS:
+            if action in _ACTIONS or action in ("cancel", "run-file"):
                 if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
                     raise AccountError("credentials_format", 422)
-                state, self._replacement = self.server.access.handle(
-                    action, cookie, self.rfile.read(size)
-                )
+                payload = self.rfile.read(size)
+                if action not in _ACTIONS:
+                    self._job_action(action, cookie, payload)
+                    return
+                with self.server.lifecycle:
+                    state, self._replacement = self.server.access.handle(action, cookie, payload)
                 self._json(state)
             else:
                 self._study(action, cookie, size)
@@ -207,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": exc.code}, exc.status)
         except InputError as exc:
             self._json({"error": str(exc)}, 422)
+        except OSError:
+            self._json({"error": "storage"}, 503)
         except (ValueError, ArithmeticError, RuntimeError):
             self._json({"error": "model"}, 422)
 

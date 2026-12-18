@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
@@ -81,10 +82,16 @@ def _register(path: Path, request: _Request) -> _Account:
     return account
 
 
+def _owner(account: _Account | None) -> str:
+    # The private namespace changes even for a recreated account with the same name.
+    return hashlib.sha256(("runs/" + account.salt).encode()).hexdigest() if account else "guest"
+
+
 class Access:
     """Serialize account changes, throttle failures, and keep one expiring session."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_delete: Callable[[str], None] | None = None) -> None:
+        self._on_delete = on_delete
         self._token = os.environ.get("BCP_SESSION_TOKEN", "").encode()
         self._lock = threading.Lock()
         self._session: bytes | None = None
@@ -156,6 +163,8 @@ class Access:
         if action == "delete":
             if account is None:
                 raise AccountError("unauthorized", 401)
+            if self._on_delete:
+                self._on_delete(_owner(account))
             path.unlink()
             account = None
         if action in ("logout", "delete"):
@@ -168,6 +177,8 @@ class Access:
             self._until = time.monotonic() + SESSION_SECONDS
             logged_in = True
         return {
+            **({"owner": _owner(account)} if action == "authorize" else {}),
+            "canImport": account is not None and logged_in,
             "account": account is not None,
             "tokenRequired": bool(self._token),
             "authenticated": logged_in or not (account or self._token),

@@ -18,3 +18,4 @@ pandas-stubs>=2.3,<3
 
 scikit-survival
 xgboost-cpu
+cryptography

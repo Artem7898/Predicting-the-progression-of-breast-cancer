@@ -10,6 +10,10 @@ from numpy.typing import NDArray
 
 from .metrics import stratified_score
 from .models import Matrix, SurvivalModel, registry
+from .time_metrics import calibration
+
+HORIZON_DAYS = 365.0
+MIN_BIN_SIZE = 5
 
 
 class FeatureBuilder(Protocol):
@@ -75,7 +79,7 @@ def _folds(study: Matrix, event: Matrix) -> NDArray[np.int64]:
 def _predictions(
     fitted: SurvivalModel, X: Matrix, names: list[str], last_day: float
 ) -> list[dict[str, Any]]:
-    prob = 1 - fitted.survival(X, np.full(len(X), 365.0))
+    prob = 1 - fitted.survival(X, np.full(len(X), HORIZON_DAYS))
     # Invert the fitted survival curve only over the observed follow-up.
     lo, hi = np.zeros(len(X)), np.full(len(X), last_day)
     reached = fitted.survival(X, hi) <= 0.5
@@ -133,6 +137,9 @@ class Analysis:
             raise ValueError("Invalid analysis data")
         folds = _folds(study, event)
         out = {name: np.empty(len(X)) for name in self.factories}
+        # Retain only pooled, out-of-fold calibration groups. All training folds
+        # must support the requested horizon, including the Cox baseline.
+        held_prob = np.full(len(X), np.nan)
         for fold in range(3):
             held = folds == fold
             x_fit, x_hold = self.preprocess(X[~held], X[held])
@@ -140,6 +147,16 @@ class Analysis:
                 estimator = factory()
                 estimator.fit(x_fit, time[~held], event[~held])
                 out[name][held] = estimator.predict_risk(x_hold)
+                if name == model and time[~held].max() >= HORIZON_DAYS:
+                    held_prob[held] = 1 - estimator.survival(
+                        x_hold, np.full(len(x_hold), HORIZON_DAYS)
+                    )
+        groups: dict[str, list[dict[str, float]]] = {"1": [], "2": []}
+        if np.isfinite(held_prob).all():
+            for stratum in (1, 2):
+                mask = study == stratum
+                points = calibration(time[mask], event[mask], held_prob[mask], HORIZON_DAYS)
+                groups[str(stratum)] = [p for p in points if p["n"] >= MIN_BIN_SIZE]
         scores = [
             {"model": name, **self.evaluate(time, event, risk, study)} for name, risk in out.items()
         ]
@@ -148,6 +165,7 @@ class Analysis:
         fitted.fit(train_X, time, event)
         return {
             "scores": scores,
+            "calibration": groups,
             "model": model,
             "importance": self.explain(fitted, train_X, features),
             "patients": _predictions(fitted, test_X, features, float(time.max())),

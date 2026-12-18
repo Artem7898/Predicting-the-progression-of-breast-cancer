@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from bcp.data import MAX_BYTES, test_ids
 from bcp.demo import demo_data
-from bcp.storage import local_path, read_local, write_local
+from bcp.runs import Run, comparison, directory
+from bcp.storage import export_plaintext, local_path, read_local, write_local
 from bcp.submission import make_submission, validate_submission
 
 _REPORT: Final = "artifacts/report.json"
@@ -51,6 +52,7 @@ class _Report(BaseModel):
 
 
 def _train(config_path: str) -> _Report:
+    from bcp.clinical_report import clinical_html
     from bcp.pipeline import Pipeline
 
     config = _Config.model_validate(yaml.safe_load(read_local(config_path, ".yaml", 8192)))
@@ -69,7 +71,28 @@ def _train(config_path: str) -> _Report:
         importance=result["importance"],
         risks=[row["risk"] for row in result["patients"]],
     )
-    write_local(_REPORT, ".json", report.model_dump_json(indent=2).encode())
+    run = Run.create(
+        source="train",
+        status="completed",
+        done=3,
+        total=3,
+        demo=config.demo,
+        config={"model": config.model, "folds": 3, "seed": 99, "horizon": 365},
+        hashes=result["manifest"],
+        features=list(report.importance),
+        metrics={row.model: row.model_dump(exclude={"model"}) for row in report.scores},
+        eligibility=result["eligibility"],
+    )
+    if run.eligibility and run.eligibility["early"]:
+        print("WARNING / Внимание: PROGRESSDAY < 99", run.eligibility["early"])
+    html = clinical_html(result, train)
+    blob = report.model_dump_json(indent=2).encode()
+    run.record("report.json", blob)
+    run.record("report.html", html)
+    run.save()
+    print(directory(run.id))
+    write_local("artifacts/report.html", ".html", html)
+    write_local(_REPORT, ".json", blob)
     return report
 
 
@@ -125,6 +148,12 @@ def _parser() -> argparse.ArgumentParser:
         "--public", metavar="DIRECTORY", help="Directory with pinned gbsg.csv and rotterdam.csv"
     )
     source.add_argument("--train", help="Training CSV with optional ENTRY_YEAR")
+    bench.add_argument(
+        "--model",
+        choices=("all", "rsf", "xgb", "elastic"),
+        default="all",
+        help="Run all candidates or just one",
+    )
     bench.add_argument("--folds", type=int, default=5)
     bench.add_argument("--repeats", type=int, default=5)
     bench.add_argument("--inner", type=int, default=2)
@@ -138,6 +167,20 @@ def _parser() -> argparse.ArgumentParser:
         "--export-model",
         help="Select cox, aft, ensemble, elastic, gbsa, rsf, xgb, cox_adjusted, cox_separate or cox_ranked",
     )
+    check = commands.add_parser("sanity", help="Permutation negative control for leakage")
+    check_source = check.add_mutually_exclusive_group(required=True)
+    check_source.add_argument("--train")
+    check_source.add_argument("--demo", action="store_true")
+    check.add_argument("--permutations", type=int, default=10)
+    check.add_argument("--seed", type=int, default=99)
+    wipe = commands.add_parser("wipe", help="Preview deletion of managed output files")
+    wipe.add_argument("--confirm", action="store_true", help="Delete unchanged managed outputs")
+    decrypt = commands.add_parser("decrypt", help="Decrypt one artifact into a new file")
+    decrypt.add_argument("source")
+    decrypt.add_argument("--out", required=True)
+    compare = commands.add_parser("compare", help="Compare two saved run IDs")
+    compare.add_argument("first")
+    compare.add_argument("second")
     serve = commands.add_parser("serve", help="Start the local web app")
     serve.add_argument("--port", type=int, default=3000)
     return parser
@@ -160,6 +203,32 @@ def main(argv: list[str] | None = None) -> int:
             from bcp.benchmark import execute
 
             execute(args)
+        elif args.action == "sanity":
+            from bcp.sanity import sanity
+
+            raw = demo_data()[0] if args.demo else read_local(args.train, ".csv", MAX_BYTES)
+            result = sanity(raw, args.permutations, args.seed)
+            print(f"Observed Score={result['observed']['score']:.6f}")
+            print(
+                f"Permutations={args.permutations} seed={args.seed} "
+                f"C1={result['c1']:.6f} C2={result['c2']:.6f} Score={result['score']:.6f}"
+            )
+            if result["warning"]:
+                print(
+                    "WARNING | Inspect leakage and sample size / Проверьте утечки и размер выборки"
+                )
+                return 2
+        elif args.action == "wipe":
+            from bcp.wipe import wipe
+
+            count = len(wipe(confirm=args.confirm))
+            label = "Deleted / Удалено" if args.confirm else "Preview / Предпросмотр (--confirm)"
+            print(f"{label} | files={count}")
+        elif args.action == "decrypt":
+            export_plaintext(args.source, args.out)
+            print("OK")
+        elif args.action == "compare":
+            print(comparison(Run.load(args.first), Run.load(args.second)))
         elif args.action == "train":
             _print_scores(_train(args.config))
         elif args.action == "evaluate":
@@ -174,6 +243,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             validate_submission(read_local(args.submission, ".csv", MAX_BYTES), ids)
             print(f"OK | n={len(ids)}")
+    except KeyboardInterrupt:
+        print("Cancelled / Отменено", file=sys.stderr)
+        return 130
     except (ValueError, OSError, yaml.YAMLError, ArithmeticError, RuntimeError):
         # Parser and OS errors can contain paths, identifiers, and feature values.
         print(

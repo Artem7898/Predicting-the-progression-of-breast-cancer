@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, replace
 from hashlib import sha256
 from typing import Any
@@ -11,15 +11,17 @@ import numpy as np
 import pandas as pd
 from threadpoolctl import threadpool_limits  # type: ignore[import-untyped]
 
+from .analysis import MIN_BIN_SIZE
 from .calibration_plot import calibration_svg
 from .cohorts import Cohort, public_cohorts, training_cohort
 from .competitors import grids
-from .data import MAX_BYTES, _cohort, test_ids
+from .data import MAX_BYTES, InputError, _cohort, test_eligibility, test_ids
 from .intervals import intervals
 from .metrics import concordance
 from .research_report import research_html
+from .runs import Run, directory
 from .storage import local_path, read_local, write_local
-from .submission import make_submission, validate_submission
+from .submission import make_submission, masked_submission, validate_submission
 from .time_metrics import calibration, evaluate_time
 from .validation import Design, Fold, _partitions, _score, _tune, _values, forecast, validate
 
@@ -62,9 +64,13 @@ def summarize(cohort: Cohort, spec: Design, folds: list[Fold]) -> dict[str, Any]
             "ci95": intervals(t, e, s, risks, spec.bootstrap, spec.seed),
             "time_metrics": {g: _mean_metrics(folds, name, g) for g in ("1", "2")},
             "calibration": {
-                str(g): calibration(
-                    t[s == g], e[s == g], prob[:, s == g].mean(axis=0), spec.horizon
-                )
+                str(g): [
+                    point
+                    for point in calibration(
+                        t[s == g], e[s == g], prob[:, s == g].mean(axis=0), spec.horizon
+                    )
+                    if point["n"] >= MIN_BIN_SIZE
+                ]
                 for g in (1, 2)
             },
         }
@@ -144,57 +150,157 @@ def transfer(cohort: Cohort, spec: Design, cutoff: int | None) -> dict[str, Any]
     return results
 
 
-def finish(
+Export = tuple[str, pd.DataFrame, bytes]
+
+
+class Cancelled(Exception):
+    """A run stopped between work units. Its aggregate checkpoints remain readable."""
+
+
+def export_cohort(cohort: Cohort, source: bytes, raw: bytes, name: str) -> Export:
+    """Validate the held-out CSV without admitting any test outcomes to fitting."""
+    unseen, names = _cohort(raw, training=False)
+    if set(names) != set(cohort.features):
+        raise InputError("features")
+    if set(test_ids(source)) & set(unseen.USUBJID):
+        raise InputError("overlap")
+    return name, unseen, raw
+
+
+def _refit(
+    cohort: Cohort, spec: Design, export: Export, masked: bool, report: dict[str, Any]
+) -> bytes:
+    name, test, raw = export
+    settings = _tune(cohort.frame, cohort.features, replace(spec, models=(name,)), spec.seed)[name]
+    parts = _partitions(
+        cohort.frame, test, cohort.features, spec.imputation, name == "cox_separate"
+    )
+    predictions = forecast(parts, name, settings["selected"], spec.seed, None)
+    csv = make_submission(test.USUBJID.tolist(), predictions.risk.tolist())
+    validate_submission(csv, test_ids(raw))
+    if masked:
+        csv = masked_submission(csv)
+    report["export"] = {
+        "model": name,
+        "tuning": settings,
+        "test_sha256": sha256(raw).hexdigest(),
+        "submission_sha256": sha256(csv).hexdigest(),
+        "masked": masked,
+    }
+    return csv
+
+
+def _json(data: Any) -> bytes:
+    return json.dumps(data, indent=2, allow_nan=False).encode()
+
+
+def _finish(
     cohort: Cohort,
     spec: Design,
     folds: list[Fold],
     cutoff: int | None,
-    prefix: str,
-    export: tuple[str, pd.DataFrame, bytes] | None = None,
-) -> dict[str, Any]:
-    """Write aggregate report, plot and a separate SHA-256 output manifest."""
+    run: Run,
+    export: Export | None,
+    stop: Callable[[], None],
+) -> None:
     report = summarize(cohort, spec, folds)
+    stop()
     report["cutoff_year"] = cutoff
+    report["eligibility"] = run.eligibility
     report["holdouts"] = transfer(cohort, spec, cutoff)
+    stop()
+    files = {}
     if export is not None:
-        name, test, raw = export
-        # Retune on the complete training cohort. Test values never enter selection.
-        settings = _tune(cohort.frame, cohort.features, replace(spec, models=(name,)), spec.seed)[
-            name
-        ]
-        parts = _partitions(
-            cohort.frame, test, cohort.features, spec.imputation, name == "cox_separate"
-        )
-        predictions = forecast(parts, name, settings["selected"], spec.seed, None)
-        csv = make_submission(test.USUBJID.tolist(), predictions.risk.tolist())
-        validate_submission(csv, test_ids(raw))
-        report["export"] = {
-            "model": name,
-            "tuning": settings,
-            "test_sha256": sha256(raw).hexdigest(),
-            "submission_sha256": sha256(csv).hexdigest(),
-        }
-        write_local(prefix + ".csv", ".csv", csv)
+        files[".csv"] = _refit(cohort, spec, export, bool(run.config.get("masked")), report)
     plot = calibration_svg(report)
-    html = research_html(report, plot)
-    blob = json.dumps(report, indent=2, allow_nan=False).encode()
-    manifest = {
-        "inputs": cohort.hashes,
-        "json": sha256(blob).hexdigest(),
-        "svg": sha256(plot).hexdigest(),
-        "html": sha256(html).hexdigest(),
-    }
-    write_local(prefix + ".json", ".json", blob)
-    write_local(prefix + ".svg", ".svg", plot)
-    write_local(prefix + ".html", ".html", html)
-    write_local(prefix + "-manifest.json", ".json", json.dumps(manifest, indent=2).encode())
-    for name, row in report["models"].items():
-        print(name, " ".join(f"{k}={v:.5f}" for k, v in row["means"].items()), flush=True)
-    return report
+    files.update({".json": _json(report), ".svg": plot, ".html": research_html(report, plot)})
+    manifest: dict[str, Any] = {"inputs": run.hashes}
+    manifest.update({ext[1:]: sha256(blob).hexdigest() for ext, blob in files.items()})
+    files["-manifest.json"] = _json(manifest)
+    stop()
+    for suffix, blob in files.items():
+        run.record("benchmark" + suffix, blob)
+    run.metrics = {name: row["means"] for name, row in report["models"].items()}
+
+
+def run_benchmark(
+    cohort: Cohort,
+    spec: Design,
+    run: Run,
+    export: Export | None,
+    *,
+    jobs: int = 1,
+    cutoff: int | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> None:
+    """Run the identical CLI/web analysis and save only aggregate fold checkpoints."""
+
+    def stop() -> None:
+        if cancelled():
+            raise Cancelled()
+
+    run.status = "running"
+    run.save()
+    folds: list[Fold] = []
+    partial: list[dict[str, Any]] = []
+    try:
+        with threadpool_limits(limits=1):
+            iterator = validate(cohort, spec, jobs)
+            while len(folds) < run.total:
+                stop()
+                fold = next(iterator)
+                folds.append(fold)
+                scores = {
+                    name: _score(cohort.frame.iloc[fold.index], pred.risk)
+                    for name, pred in fold.predictions.items()
+                }
+                partial.append(
+                    {
+                        "repeat": fold.repeat + 1,
+                        "fold": run.done % spec.folds + 1,
+                        "scores": scores,
+                        "tuning": fold.tuning,
+                        "time_metrics": fold.metrics,
+                    }
+                )
+                run.done = len(folds)
+                run.metrics = {
+                    name: {
+                        k: float(np.mean([p["scores"][name][k] for p in partial]))
+                        for k in ("c1", "c2", "score")
+                    }
+                    for name in spec.models
+                }
+                run.record(
+                    run.checkpoint,
+                    _json(
+                        {
+                            "id": run.id,
+                            "design": asdict(spec),
+                            "hashes": run.hashes,
+                            "partial": True,
+                            "completed_folds": partial,
+                        }
+                    ),
+                )
+                run.save()
+                if run.source == "cli":
+                    print(f"CV {run.done}/{run.total}", flush=True)
+            stop()
+            _finish(cohort, spec, folds, cutoff, run, export, stop)
+        run.status = "completed"
+    except (Cancelled, KeyboardInterrupt):
+        run.status = "cancelled"
+        raise
+    except Exception:
+        run.status = "failed"
+        raise
+    finally:
+        run.save()
 
 
 def execute(args: argparse.Namespace) -> None:
-    """Run the optional offline CLI workflow without changing the primary analysis."""
+    """Run a versioned comparison, retaining legacy aliases for the latest CLI result."""
     spec = Design(
         args.folds,
         args.repeats,
@@ -203,10 +309,13 @@ def execute(args: argparse.Namespace) -> None:
         args.bootstrap,
         imputation=args.imputation,
     )
+    if args.model != "all":
+        spec = replace(spec, models=(args.model,))
     prefix = "artifacts/public" if args.public else "artifacts/benchmark"
     if bool(args.test) != bool(args.export_model) or (args.test and args.public):
         raise ValueError("Use --train and --test with --export-model")
     export = None
+    eligibility = None
     if args.public:
         cohort = public_cohorts(args.public)
     else:
@@ -219,15 +328,33 @@ def execute(args: argparse.Namespace) -> None:
             ):
                 raise ValueError("Invalid model or output path")
             raw = read_local(args.test, ".csv", MAX_BYTES)
-            unseen, names = _cohort(raw, training=False)
-            if set(names) != set(cohort.features) or set(test_ids(source)) & set(unseen.USUBJID):
-                raise ValueError("Invalid test cohort")
-            export = args.export_model, unseen, raw
+            export = export_cohort(cohort, source, raw, args.export_model)
+            eligibility = test_eligibility(raw)
     if args.cutoff_year is not None:
         list(holdouts(cohort.frame, args.cutoff_year))
-    with threadpool_limits(limits=1):
-        folds = []
-        for fold in validate(cohort, spec, args.jobs):
-            folds.append(fold)
-            print(f"CV {len(folds)}/{spec.folds * spec.repeats}", flush=True)
-        finish(cohort, spec, folds, args.cutoff_year, prefix, export)
+    hashes = dict(cohort.hashes)
+    if export is not None:
+        hashes["test"] = sha256(export[2]).hexdigest()
+    config = asdict(spec)
+    config.pop("models")
+    config.update(model=args.model, cutoff_year=args.cutoff_year, masked=False)
+    run = Run.create(
+        source="cli",
+        demo=False,
+        total=spec.folds * spec.repeats,
+        config=config,
+        hashes=hashes,
+        features=cohort.features,
+        export_model=args.export_model or "",
+        eligibility=eligibility,
+    )
+    print(directory(run.id), flush=True)
+    if eligibility and eligibility["early"]:
+        print("WARNING / Внимание: PROGRESSDAY < 99", eligibility["early"])
+    run_benchmark(cohort, spec, run, export, jobs=args.jobs, cutoff=args.cutoff_year)
+    for name in run.outputs:
+        if name.startswith("benchmark"):
+            target = prefix + name.removeprefix("benchmark")
+            write_local(target, "." + name.rsplit(".", 1)[1], run.read(name))
+    for model, metrics in run.metrics.items():
+        print(model, " ".join(f"{k}={v:.5f}" for k, v in metrics.items()), flush=True)
