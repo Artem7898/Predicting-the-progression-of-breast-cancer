@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-24 -24 48 48" fill="none">
+ <defs><ellipse id="a" cy="-9" rx="7.7" ry="12.4" stroke-width="3.2" stroke="#5c50ed"/></defs>
+ <use href="#a"/><use href="#a" transform="rotate(60)"/><use href="#a" transform="rotate(120)"/>
+ <use href="#a" transform="rotate(180)"/><use href="#a" transform="rotate(240)"/><use href="#a" transform="rotate(300)"/>
+ <circle r="4.8" fill="#5446ed"/>
+</svg>

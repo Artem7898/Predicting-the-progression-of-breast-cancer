@@ -1,0 +1,36 @@
+[build-system]
+requires = ["uv_build==0.13.9"]
+build-backend = "uv_build"
+
+[project]
+name = "bcp"
+version = "0.1.0"
+description = "OncoLens · Offline progression research workspace"
+requires-python = ">=3.12"
+dependencies = [
+  "numpy==2.5.5", "pandas==2.3.3", "scipy==1.18.1", "pydantic==2.14.4",
+  "pyyaml==6.0.5", "scikit-learn==1.10.0", "lifelines==0.30.3",
+]
+
+[project.scripts]
+bcp = "bcp.cli:main"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4","E7","E9","F","I","S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.mypy]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private input, predictions, reports and exports
+data/
+artifacts/
+reports/
+outputs/
+*.csv
+*.tsv
+*.xlsx
+*.parquet
+*.pkl
+*.joblib
+*.json
+*.zip
+*.ndjson
+*.jsonl
