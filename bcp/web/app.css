@@ -126,7 +126,9 @@ tr[data-patient]:hover,.chosen{background:#f6f6ff}
 .prob{gap:9px}
 .prob span{width:50px}
 .meter{height:6px;width:76px;background:#eceef6;border-radius:8px;overflow:hidden}
-.meter i{display:block;background:#8778f3;height:100%;border-radius:8px}
+.meter rect{fill:#8778f3}
+.meter .positive{fill:var(--accent)}
+.meter .negative{fill:var(--teal)}
 .filters,.samples,.pager{gap:12px;flex-wrap:wrap}
 .search{display:flex;align-items:center;gap:8px;padding-inline:11px;flex:1;max-width:350px;min-width:170px;color:#758098}
 .search input{border:none;flex:1;background:none;color:var(--ink)}
@@ -305,4 +307,57 @@ dialog .contributions>div{grid-template-columns:40% 1fr 55px}
 @media(max-width:480px){
   .hero:before{left:45%;background-position:40% 0;mask-image:linear-gradient(90deg,transparent 22%,#000 71%),linear-gradient(to bottom,#000 53%,transparent 77%)}
   .charts h2{font-size:16px}
+}
+
+/* Account and session controls */
+.user-button,.gate-icon,.identity>svg{display:grid;place-items:center;background:#eeeaff;color:var(--accent)}
+.user-button{width:35px;height:35px;border:1px solid #e2ddff;border-radius:50%}
+.user-button:hover{background:#dedaff}
+.gate{display:grid;place-items:center;min-height:calc(100dvh - 200px);padding:24px 0}
+.gate .panel{width:min(425px,92%);padding:28px}
+.gate-icon{width:48px;height:48px;border-radius:14px;margin-bottom:20px}
+.gate h1{font-size:25px}
+.credential{display:grid;gap:6px;color:var(--body);font-size:13px;font-weight:600;margin-top:15px}
+.credential input{border:1px solid #d3d9e6;border-radius:9px;background:white;height:42px;font-size:15px;padding:0 12px;color:var(--ink);font-weight:400}
+.credential input:focus{outline-offset:1px}
+form[data-credentials]>.btn{margin-top:20px;width:100%}
+.identity,.export-option{display:flex;align-items:center;gap:13px}
+.identity{border-radius:14px;background:var(--back);padding:15px}
+.identity>svg{width:38px;height:38px;padding:8px;border-radius:50%}
+.identity>div{min-width:0;overflow-wrap:anywhere;flex:1}
+.identity small,.export-option small{display:block;color:var(--muted);margin-top:4px;font-weight:400;line-height:1.5;font-size:13px}
+.privacy-block{border-top:1px solid var(--line);margin-top:21px;padding-top:18px}
+.privacy-block h3{margin:0}
+.privacy-block p{margin-top:7px}
+.danger{background:#bd2944;color:white}
+.danger:hover{background:#a41f39}
+.text-danger{padding:0;color:#b42a47;height:auto}
+.text-danger:hover{text-decoration:underline}
+
+/* Preserve the competition download and expose an alternate, masked export. */
+.export-actions{display:flex}
+.export-actions .btn:first-child{border-radius:10px 0 0 10px}
+.export-actions .btn:last-child{border-radius:0 10px 10px 0;padding:0 11px;margin-left:-1px}
+.export-actions .btn:hover,.export-actions .btn:focus-visible{z-index:1}
+.export-option{padding:18px 14px;border:1px solid var(--line);border-radius:12px;width:100%;text-align:left;margin-top:10px}
+.export-option>span{flex:1}
+.export-option>svg:first-child{color:var(--accent)}
+.export-option:hover{background:#f7f6ff;border-color:#bab3fc}
+@media(max-width:950px) and (min-width:821px){
+  .tools{gap:8px}
+  nav{gap:10px}
+}
+@media(max-width:480px){
+  .tools{gap:9px}
+  .user-button{width:31px;height:31px}
+  .actions .export-actions .btn{padding:0 9px}
+  .gate .panel{padding:21px}
+  .identity{padding:10px;gap:9px}
+  .identity>svg{display:none}
+}
+@media(max-width:374px){
+  .language button{min-width:29px}
+  .tools{gap:5px}
+  .actions .export-actions .btn{padding:0 6px}
+  .export-actions button:first-child svg{display:none}
 }

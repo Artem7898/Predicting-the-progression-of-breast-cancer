@@ -15,3 +15,6 @@ detect-secrets
 pip-audit
 pre-commit
 pandas-stubs>=2.3,<3
+
+scikit-survival
+xgboost-cpu

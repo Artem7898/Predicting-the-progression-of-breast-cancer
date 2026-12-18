@@ -1,4 +1,5 @@
 import {lang,t,setLanguage,num} from './locale.js'
+import {accountControls} from './account.js'
 import {icon,levels,category,riskChart,plot} from './graphics.js'
 
 const $=q=>document.querySelector(q)
@@ -18,7 +19,14 @@ const formatDay=d=>d==null?t('noMedian'):num(d,d<1?2:0)
 const options=(items,selected)=>items.map(([value,name])=>`<option value="${value}" ${selected===value?'selected':''}>${name}</option>`).join('')
 const select=(id,label,items,value)=>`<div class="select"><select id="${id}" aria-label="${t(label)}">${options(items,value)}</select>${icon('down',15)}</div>`
 const cohort=()=>`<span class="badge">${icon(source.demo?'demo':'validation',15)}${t(source.demo?'demo':'loaded')}</span>`
-const actions=()=>`<div class="actions">${snapshot ? button('export','export','download','primary') : button('import','upload','upload','primary')}${snapshot ? button('help','help','help') : button('export','export','download')}</div>`
+const actions=()=>snapshot
+  ? `<div class="actions">${button('export','export','download','primary')}${button('help','help','help')}</div>`
+  : `<div class="actions">${button('import','upload','upload','primary')}
+      <div class="export-actions">
+        <button class="btn secondary" data-action="export" title="${t('fullExport')}">${icon('download')}${t('export')}</button>
+        <button class="btn secondary" data-action="formatExport" aria-label="${t('chooseExport')}" title="${t('chooseExport')}" aria-haspopup="dialog">${icon('down',16)}</button>
+      </div>
+    </div>`
 const maximum=()=>Math.max(...data.curves.map(c=>c.at(-1)[0]))
 const warning=()=>maximum()<365?`<div class="warn">${t('caution')}</div>`:''
 const featureName=key=>{
@@ -33,20 +41,63 @@ function notify(message){
   toastTimer=setTimeout(()=>node.hidden=true,3600)
 }
 
-async function request(path,first,second,model='ensemble'){
+let workflow = new AbortController()
+const downloads = new Set()
+const account = snapshot ? null : accountControls({button, show, notify, processAction, wipe, refresh})
+
+function revoke(url){
+  URL.revokeObjectURL(url)
+  downloads.delete(url)
+}
+
+function wipe(){
+  workflow.abort()
+  workflow = new AbortController()
+  downloads.forEach(revoke)
+  chart?.disconnect()
+  chart = source = data = undefined
+  filters = initialFilters()
+  modal.close()
+  modal.replaceChildren()
+  $('#top').replaceChildren()
+  app.replaceChildren()
+  $('#status').hidden = true
+  clearTimeout(toastTimer)
+}
+
+async function refresh(){
+  wipe()
+  if(!account.locked()){
+    app.innerHTML='<div class="spinner" role="status" aria-label="Загрузка / Loading"></div>'
+    await demo()
+  }
+  render()
+}
+
+async function request(path,first,second,model='ensemble',mode='masked'){
   if(!first||!second)throw Error('required')
   if([first,second].some(f=>f.size===0 || f.size>5*1024*1024))throw Error('file_size')
   const res=await fetch('/api/'+path,{
-    method:'POST',body:new Blob([first,second]),
-    headers:{'X-OncoLens':'1','X-First-Bytes':String(first.size),'X-Model':model}
+    method:'POST',body:new Blob([first,second]),signal:workflow.signal,
+    headers:{'X-OncoLens':'1','X-First-Bytes':String(first.size),'X-Model':model,'X-Export-Mode':mode}
   })
+  if(res.status===401){
+    await account.reset()
+    throw Error('unauthorized')
+  }
+  if(path==='export' && res.ok){
+    const expected=data.manifest[mode==='masked'?'masked':'submission']
+    if(res.headers.get('X-Content-SHA256')!==expected)throw Error('changedExport')
+    return res.blob()
+  }
   const payload=await res.json()
   if(!res.ok)throw Error(payload.error==='model'?'fitError':payload.error)
   return payload
 }
 async function analyze(files,model='ensemble'){
-  const {report,csv}=snapshot ? snapshot[model] : await request('analyze',files.train,files.test,model)
-  source={...files,csv}
+  const {report}=snapshot ? snapshot[model] : await request('analyze',files.train,files.test,model)
+  // Keep File references for reruns. Obtain full identifiers only on explicit export.
+  source=files
   data=report
   data.patients.forEach((p,index)=>p.index=index+1)
   filters=initialFilters()
@@ -55,7 +106,7 @@ async function analyze(files,model='ensemble'){
 }
 async function demo(){
   if(snapshot)return analyze({demo:true})
-  const [train,test]=await Promise.all(['/train.csv','/test.csv'].map(async url=>(await fetch(url)).blob()))
+  const [train,test]=await Promise.all(['/train.csv','/test.csv'].map(async url=>(await fetch(url,{signal:workflow.signal})).blob()))
   await analyze({train,test,demo:true})
 }
 function errorMessage(e){return t(e.message)===e.message?t('fail'):t(e.message)}
@@ -66,6 +117,7 @@ async function processAction(fn){
   trigger?.setAttribute('aria-busy','true')
   try{await fn()}
   catch(error){
+    if(error.name==='AbortError')return
     const feedback=$('dialog[open] .feedback')||$('#app .feedback')
     if(feedback){
       feedback.className='feedback error'
@@ -73,19 +125,38 @@ async function processAction(fn){
     }else notify(errorMessage(error))
   }finally{busy=false;trigger?.removeAttribute('aria-busy')}
 }
-function download(){
+async function download(mode){
   const a=document.createElement('a')
-  a.download='submission.csv'
-  a.href=URL.createObjectURL(new Blob([source.csv],{type:'text/csv;charset=utf-8'}))
+  const file=snapshot
+    ? new Blob([snapshot[data.model].csv],{type:'text/csv;charset=utf-8'})
+    : await request('export',source.train,source.test,data.model,mode)
+  a.download=mode==='masked'?'masked.csv':'submission.csv'
+  const url=URL.createObjectURL(file)
+  downloads.add(url)
+  a.href=url
   a.click()
-  setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+  modal.close()
+  setTimeout(()=>revoke(url),1000)
+}
+
+function exportChoices(){
+  show(t('chooseExport'),`
+    <button data-action="export" class="export-option">
+      ${icon('validation',22)}<span><b>submission.csv</b><small>${t('fullExport')}</small></span>${icon('right')}
+    </button>
+    <button data-action="maskedExport" class="export-option">
+      ${icon('shield',22)}<span><b>masked.csv</b><small>${t('maskedExport')}</small></span>${icon('right')}
+    </button>
+    <div class="feedback" role="alert"></div>`)
 }
 
 function header(){
   $('#top').innerHTML=`<div class="wrap bar"><a class="brand" href="#overview"><img src="/logo.svg" alt="">OncoLens</a>
-    <nav>${routes.map(key=>`<a href="#${key}" ${route()===key?'aria-current="page"':''}>${icon(key,18)}${t(key)}</a>`).join('')}</nav>
+    <nav ${account?.locked()?'hidden':''}>${routes.map(key=>`<a href="#${key}" ${route()===key?'aria-current="page"':''}>${icon(key,18)}${t(key)}</a>`).join('')}</nav>
     <div class="tools"><div class="language">${['ru','en'].map(code=>`<button lang="${code}" aria-pressed="${lang===code}" data-lang="${code}">${code.toUpperCase()}</button>`).join('')}</div>
-    <button class="help" data-action="help" aria-label="${t('help')}">${icon('help',21)}</button></div></div>`
+    <button class="help" data-action="help" aria-label="${t('help')}">${icon('help',21)}</button>
+    ${account && !account.locked() ? `<button class="user-button" data-action="account" aria-label="${t('account')}" title="${t('account')}" aria-haspopup="dialog">${icon('person',19)}</button>` : ''}
+    </div></div>`
   document.title=t(route())+' · OncoLens'
   $('footer').innerHTML=`<div class="wrap"><span>${icon('shield',16)}${t('local')}</span><span>${t('notice')}</span></div>`
 }
@@ -135,7 +206,7 @@ function table(items,sortable=true){
     <tbody>${items.map(p=>`<tr data-patient="${p.index}">
       <td><button data-patient="${p.index}"><small>#${p.index}</small> ${p.id}</button></td>
       <td>${t('study'+p.study)}</td><td>${num(p.risk,4)}</td>
-      <td><div class="prob"><span>${num(p.prob*100,1)}%</span><div class="meter"><i style="width:${100*p.prob}%"></i></div></div></td>
+      <td><div class="prob"><span>${num(p.prob*100,1)}%</span><svg class="meter" aria-hidden="true"><rect width="${100*p.prob}%" height="100%" rx="3"/></svg></div></td>
       <td>${formatDay(p.day)}</td><td><span class="level ${levels[category(p)]}"><i></i>${t(levels[category(p)])}</span></td>
       <td>${icon('right',17)}</td></tr>`).join('')}</tbody></table></div>`
 }
@@ -169,7 +240,7 @@ function contributions(values,signed){
   const max=Math.abs(ordered[0][1])||1
   return `<div class="contributions">${ordered.map(([name,amount])=>`
     <div><label>${featureName(name)}</label>
-      <div class="meter"><i style="width:${100*Math.abs(amount)/max}%;background:${amount<0?'var(--teal)':'var(--accent)'}"></i></div>
+      <svg class="meter" aria-hidden="true"><rect class="${amount<0?'negative':'positive'}" width="${100*Math.abs(amount)/max}%" height="100%" rx="4"/></svg>
       <b>${signed?(amount>0?'+':'')+num(amount,3):num(amount*100,1)+'%'}</b></div>`).join('')}</div>`
 }
 function models(){
@@ -208,6 +279,11 @@ function validation(){
 function render(){
   chart?.disconnect()
   header()
+  if(account?.locked()){
+    app.innerHTML=account.loginPage()
+    document.title=t('privateArea')+' · OncoLens'
+    return
+  }
   if(!data)return
   const page=route()
   if(page==='overview'){
@@ -226,9 +302,11 @@ function render(){
 function show(title,body){
   modal.innerHTML=`<div class="row"><h2 id="dialog-title">${title}</h2>
     <button data-action="close" aria-label="${t('close')}">${icon('close',22)}</button></div>${body}`
-  modal.showModal()
+  if(!modal.open)modal.showModal()
+  modal.scrollTop=0
 }
 function format(){
+  if(account?.locked()) return ''
   if(snapshot)return `<p>${t('snapshot')}</p><code>bcp serve</code>`
   return `<details><summary>${t('format')}</summary><p>${t('schemaHint')}</p><p>${t('baseline')}</p>
     <code>AGE, ECOG, LESIONS, LDH, ALBUMIN, TUMOR_SIZE, CA153, BMI, ER, PR, HER2</code>
@@ -257,7 +335,11 @@ function backToOverview(){
   scrollTo(0,0)
 }
 const actionsMap={
-  close:()=>modal.close(),import:importData,export:download,all:()=>filters=initialFilters(),
+  ...account?.actions,
+  close:()=>modal.close(),import:importData,all:()=>filters=initialFilters(),
+  formatExport:exportChoices,
+  export:()=>processAction(()=>download('full')),
+  maskedExport:()=>processAction(()=>download('masked')),
   help:()=>show('OncoLens',`<p>${t('research')}</p><h3>${t('consult')}</h3><p>${t('helpPrediction')}</p><p>${t('riskInfo')}</p>${format()}<p>${t('notice')}</p>`),
   analyze:()=>processAction(async()=>{
     await analyze({train:$('#train').files[0],test:$('#test').files[0],demo:false},data.model)
@@ -283,7 +365,7 @@ document.addEventListener('click',e=>{
   const element=e.target.closest('button,[data-patient],a')
   if(!element||busy)return
   const {action,lang:code,patient,info,group,page,sort,series}=element.dataset
-  if(code){setLanguage(code);render()}
+  if(code){$('#status').hidden=true;setLanguage(code);render()}
   else if(patient)details(Number(patient))
   else if(info)show(t(info==='riskInfo'?'distribution':'survival'),`<p>${t(info)}</p>`)
   else if(group!==undefined){filters={...initialFilters(),group:Number(group)};location.hash='patients'}
@@ -318,5 +400,7 @@ document.addEventListener('change',e=>{
   }
 })
 window.addEventListener('hashchange',()=>{modal.close();render();scrollTo(0,0)})
+modal.addEventListener('close',()=>{if(!modal.open) modal.replaceChildren()})
 header()
-demo().then(render).catch(e=>{app.textContent=errorMessage(e)})
+if(snapshot) demo().then(render).catch(e=>{app.textContent=errorMessage(e)})
+else account.sync()

@@ -8,6 +8,24 @@ OncoLens uses measurements from the first 99 days of treatment to estimate the r
 
 [Installation](#installation) · [Browser guide](#browser-guide) · [CSV format](#csv-format) · [Command line](#command-line) · [Evaluation](#evaluation) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
+[Docker in five minutes](#docker-in-five-minutes) · [Extended analysis](#extended-analysis) · [Public study results and 95% intervals](docs/validation.md)
+
+## Docker in five minutes
+
+Use a trusted Linux x86-64 machine with Docker Engine and Compose v2. Start in the project root. Provision dependencies online before adding sensitive files. The first build may take longer on a slow connection.
+
+```bash
+umask 077
+mkdir -p data
+docker compose up --build
+```
+
+Open **http://127.0.0.1:3000**, choose **EN** or **RU** and try the synthetic cohort. Use **Account and data → Create account** before importing private data. Stop with **Ctrl+C** and run `docker compose down`. The named volume `results` retains the account across restarts.
+
+The [Compose service](compose.yaml) uses host networking to preserve the server's loopback restriction. Keep the port private. UID 10001 runs without capabilities, with a read-only filesystem and `./data` mounted read-only. Only `/tmp` and `/app/artifacts` are writable application paths. If UID mapping prevents access to owner-only inputs, import from the browser or run the CLI as the file owner. Keep permissions private. See [installation](#installation) for the native CLI.
+
+If your approved package proxy uses a private CA, build with `docker build --secret id=proxy_ca,src=/path/to/approved-ca-bundle.pem -t oncolens:local .` and then `docker compose up --no-build`. The installer reads the certificate bundle only during the build.
+
 ## Installation
 
 Run commands from the repository root as a non-root user. The tested environment is Linux with Python 3.12 and uv 0.13.9.
@@ -122,6 +140,23 @@ The UTF-8 header must be exactly `USUBJID,prediction`. Each test ID must appear 
 bcp validate submission.csv --test data/test.csv
 ```
 
+## Extended analysis
+
+Use the independent `benchmark` command for repeated nested validation. The browser and `train` continue to use their original three models and three folds. In [two historical breast cancer cohorts](docs/validation.md), Random Survival Forest scored **0.6729** (95% bootstrap interval 0.6567–0.6887) and XGBoost scored **0.6725**. These figures describe recurrence-free survival from baseline. Metastatic progression and longitudinal response over 99 days remain unvalidated.
+
+```bash
+bcp benchmark --train data/train.csv --horizon 365 --jobs 4
+bcp benchmark --train data/train.csv --test data/test.csv --export-model xgb --imputation knn --jobs 4
+bcp validate artifacts/benchmark.csv --test data/test.csv
+```
+
+- The [model grid](bcp/competitors.py) includes Cox, Weibull AFT, their ensemble, Cox Elastic Net, GBSA, Random Survival Forest and XGBoost with Cox loss. Three additional Cox variants use study type as a covariate, fit separate models, or rank predictions against the training distribution within each study. A monotone transformation within a single study cannot improve its ranking unless ties or ordering across folds change.
+- [Validation](bcp/validation.py) defaults to `--folds 5 --repeats 5 --inner 2 --bootstrap 1000` with seed 99. Each observed study/event combination needs enough rows for the outer and inner splits. Each validation stratum must have comparable pairs. Two settings per candidate are compared inside each outer training set. Use `--jobs 1` on memory-constrained systems.
+- [Feature processing](bcp/features.py) computes visit-to-visit and first-to-later absolute and relative changes, per-day slopes and missingness indicators. Try `TUMOR_SIZE_D30`, `TUMOR_SIZE_D60` and `TUMOR_SIZE_D90`. A zero denominator gives a missing change. Training partitions alone determine scaling and imputation by median or five nearest neighbours. To prevent early outcomes from determining which visits are missing, **every training subject must still be under observation without progression after the last retained predictor day**, even with blank cells. Check test eligibility independently. Set the horizon after that day, measured from baseline.
+- The optional training-only column `ENTRY_YEAR` (four digits, 1800–2200) enables `--cutoff-year 1990` or another chosen year. The calendar evaluation omits the preceding year and censors training follow-up conservatively before the cutoff. Both directions of transfer between studies are always evaluated. Holdouts use prespecified settings.
+- Open `artifacts/benchmark.html` offline. The JSON records settings and inner scores by fold, pooled out-of-fold C per repeat, the mean of within-fold C values, confidence intervals, Brier score, cumulative/dynamic AUC, Uno C and supported fold counts. Unsupported values are null. The SVG shows calibration for the seven base models. A separate manifest records SHA-256 digests. The [public run](docs/validation.md#reproducing-the-benchmark) uses the prefix `public`.
+- With both `--test` and `--export-model`, the chosen estimator is tuned again on training data only. `artifacts/benchmark.csv` contains **full test IDs**. Check the latest JSON for `export` and its digest before using an existing CSV. Reusing a prefix replaces reports, and a run without export leaves any previous CSV in place.
+
 ## Evaluation
 
 The [metric](bcp/metrics.py) pools out-of-fold predictions and computes Harrell's concordance separately within each study type. The reference expression for each stratum is `lifelines.utils.concordance_index(PROGRESSDAY, -prediction, PROGRESS)`.
@@ -130,7 +165,7 @@ An observed event can be compared with a later observation or with a censored ob
 
 ### Synthetic benchmark
 
-The demo uses seed 9907, 1,248 training observations, 844 observed events and 312 test predictions. These are local three-fold cross-validation results on synthetic data. There are no competition or clinical validation results.
+The demo uses seed 9907, 1,248 training observations, 844 observed events and 312 test predictions. These are local three-fold cross-validation results on synthetic data. No competition score or clinical validation is implied.
 
 | Model | STUDYTYPE 1 | STUDYTYPE 2 | CV score |
 |---|---:|---:|---:|
@@ -149,9 +184,19 @@ Concordance measures ranking. Check calibration and timing accuracy separately o
 
 ## Privacy
 
-Run the application as a non-root user on a trusted single-user machine. Keep the server private. It binds to loopback, checks the host and request origin, and requires a custom header for POST requests. It has no user authentication. The application uses local assets, disables request logging, and has no external telemetry.
+Use a non-root account on a trusted single-user machine. The server binds to loopback, validates Host, Origin and fetch metadata, and requires a custom POST header. CSP limits resources to the local app. Responses use `no-store`. Request logging and telemetry are disabled. Other local processes, browser extensions and privileged users are outside the protection of these controls.
 
-**Downloaded CSVs contain full identifiers.** The UI masks IDs, but the browser holds files and predictions in memory. Protect the download directory, disable synchronization, and restrict browser extensions. The operating system and browser determine download permissions.
+1. **Account and data → Create account** sets a single local username and a password of 12–256 characters. Only the username, salt and scrypt verifier persist in `artifacts/web-account.json` (0600). A new sign-in replaces the previous 30-minute session. The session cookie is HttpOnly and SameSite=Strict. Five failed attempts trigger a temporary limit.
+2. **Optional token.** Before starting the server or Compose, set `BCP_SESSION_TOKEN` in the environment with a secret manager, or use Bash below. If an account exists, both credentials and the token are required. Without either control, guest access is enabled. Never put tokens in URLs or tracked files.
+3. **Clear data** releases the selected files and results in tabs of this browser on the same origin. **Delete account** requires the current password, removes the account record and clears the session. The server token remains in effect if configured. Neither action erases source files, downloads, CLI reports or backups. Keep those protected and remove them separately when appropriate.
+4. **Download CSV** creates a competition file with original IDs. Choose `masked.csv` in the adjacent menu for row aliases. Aliases preserve the order of subjects and do not guarantee anonymity. Only the original IDs pass competition validation. The web app processes uploads in memory and retains references to the selected files for recomputation. Browser and OS settings control downloads.
+
+```bash
+read -rsp 'Local access token: ' BCP_SESSION_TOKEN
+export BCP_SESSION_TOKEN
+bcp serve
+unset BCP_SESSION_TOKEN
+```
 
 On Linux, the CLI creates private files with mode 0600 and directories with mode 0700. Protect inputs, reports, risk scores and backups. Keep sensitive material outside Git. Review changes even when pre-commit hooks pass. The CLI uses safe YAML loading and never loads serialized model objects. Checksums detect changes but cannot prove authorship or protect against a compromised host.
 
@@ -166,6 +211,8 @@ mypy --strict bcp
 bandit -q -r bcp
 pre-commit run --all-files
 ```
+
+For the optional [browser test](tests/browser/account.cjs), provide Node.js 18+, Playwright and Chromium, then run `CHROMIUM_PATH=/usr/bin/chromium node tests/browser/account.cjs` with the editable package installed.
 
 The [CI workflow](.github/workflows/checks.yml) runs these checks, a CLI demonstration and a separate online audit of public dependencies with `pip-audit --strict --disable-pip --require-hashes -r requirements.lock`. Keep dependency maintenance separate from patient data. To refresh the lock on an approved build machine, use `uv pip compile --python 3.12 --only-binary :all: --generate-hashes requirements.in -o requirements.lock` and check the pins against [pyproject.toml](pyproject.toml).
 
