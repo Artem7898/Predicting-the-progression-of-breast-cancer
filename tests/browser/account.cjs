@@ -2,6 +2,7 @@
 // available to Node.js (18+). Omit CHROMIUM_PATH to use Playwright's bundled Chromium.
 // CHROMIUM_PATH=/usr/bin/chromium node tests/browser/account.cjs
 // Uses only synthetic records, random credentials and a temporary server directory.
+const { inputs, checkCSV, guestRuns, accountRuns } = require('./benchmark.cjs')
 const { chromium } = require('playwright')
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
@@ -13,11 +14,9 @@ const { join } = require('node:path')
 const { createInterface } = require('node:readline')
 
 async function upload(page, root) {
-  const train = ['USUBJID,STUDYTYPE,PROGRESSDAY,PROGRESS,AGE',
-    ...Array.from({length: 20}, (_, i) =>
-      ['A'+i, i%2+1, 100+20*i, i%3===0 ? 0 : 1, 54+i%5].join(','))
-  ].join('\n')
-  const test = 'USUBJID,STUDYTYPE,AGE\n00000054,1,52\n00000001,2,53'
+  const {train,test} = inputs()
+  await page.locator('[data-action="analyze"]').click()
+  await page.locator('dialog .feedback.error').waitFor()
   for (const [id, contents] of [['train', train], ['test', test]]) {
     await page.locator('#'+id).setInputFiles({
       name: id+'.csv', mimeType: 'text/csv', buffer: Buffer.from(contents)
@@ -29,7 +28,8 @@ async function upload(page, root) {
   assert(!report.patients.some(p=>['00000054', '00000001'].includes(p.id)))
   assert.match(csv, /^USUBJID,prediction\nrow-00001,[^\n]+\nrow-00002,/)
   await page.locator('dialog').waitFor({state:'hidden'})
-  assert.equal(await page.locator('.stat strong').first().textContent(), '22')
+  assert.equal(await page.locator('.stat strong').first().textContent(), '98')
+  await page.locator('.eligibility').waitFor()
   return report.manifest
 }
 
@@ -80,7 +80,12 @@ async function exercise(context, root, dir, token) {
   }
   await visible('.stats')
   await checkWidth()
-  await action('account')
+  assert.equal(await page.locator('[data-action=import]').count(), 0)
+  await page.locator('nav [href="#validation"]').click()
+  await visible('#submission')
+  assert.equal(await page.locator('#alternate').count(), 0)
+  if (!token) await guestRuns(page)
+  else await page.locator('nav [href="#overview"]').click()
   await action('registerForm')
   await enter('username', username)
   await enter('password', password)
@@ -113,11 +118,19 @@ async function exercise(context, root, dir, token) {
   await action('formatExport')
   const masked = await exported(page, 'maskedExport', 'masked.csv', manifest.masked)
   assert.equal(masked, full.replace('00000054,', 'row-00001,').replace('00000001,', 'row-00002,'))
+  await checkCSV(page, full, masked)
+  const runs = token ? [] : await accountRuns(page)
+  if (!token) {
+    await page.locator('[data-lang="en"]').click()
+    await action('import')
+    await upload(page,root)
+  }
   await action('account')
   await action('clearForm')
   await action('wipe')
   await page.waitForFunction(size=>document.querySelector('.stat strong')?.textContent===size, demoSize)
   assert.equal(await page.locator('input[type=file]').count(), 0)
+  for (const id of runs) await stat(join(dir, 'artifacts/runs', id))
   await action('account')
   await action('logout')
   await visible('form[data-credentials=login]')
@@ -135,6 +148,9 @@ async function exercise(context, root, dir, token) {
   await visible(token ? 'form[data-credentials=login]' : '.stats')
   assert.equal((await fetch(root+'/api/session').then(res=>res.json())).account, false)
   await assert.rejects(stat(join(dir, 'artifacts/web-account.json')), {code:'ENOENT'})
+  for (const id of runs) {
+    await assert.rejects(stat(join(dir, 'artifacts/runs', id)), {code:'ENOENT'})
+  }
   assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length), 0)
   assert.deepEqual(errors, [])
 }
@@ -142,8 +158,10 @@ async function exercise(context, root, dir, token) {
 async function run(browser, token) {
   const dir = await mkdtemp(join(tmpdir(), 'oncolens-ui-'))
   const context = await browser.newContext({viewport:{width:390, height:860}})
+  const env = {...process.env, BCP_SESSION_TOKEN:token, BCP_CONTAINER_NETWORK:'0'}
+  delete env.BCP_ARTIFACT_KEY
   const child = spawn('python', ['-c', 'from bcp.server import serve; serve(0)'], {
-    cwd:dir, env:{...process.env, BCP_SESSION_TOKEN:token}, stdio:['ignore', 'pipe', 'inherit']
+    cwd:dir, env, stdio:['ignore', 'pipe', 'inherit']
   })
   const closed = once(child, 'close')
   try {

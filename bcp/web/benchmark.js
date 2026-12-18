@@ -12,8 +12,8 @@ const defaults = ()=>({model:'rsf', folds:3, repeats:1, horizon:365, imputation:
 const statuses = {queued:'runQueued',running:'runRunning',completed:'runCompleted',cancelled:'runCancelled',failed:'runFailed'}
 const active = run=>run.status==='queued'||run.status==='running'
 const metrics = [['c1','C · STUDYTYPE 1'],['c2','C · STUDYTYPE 2'],['score','Score']]
-const labels = {model:'model',folds:'runFolds',repeats:'runRepeats',horizon:'runHorizon',imputation:'runImputation',masked:'runIdType'}
-const formats = {html:'report.html',json:'results.json',masked:'masked.csv',csv:'submission.csv'}
+const labels = {model:'model',folds:'runFolds',repeats:'runRepeats',horizon:'runHorizon',imputation:'runImputation',masked:'runIdType',inner:'runInner',seed:'runSeed',bootstrap:'runBootstrap'}
+const formats = {html:'benchmark.html',json:'benchmark.json',masked:'masked.csv',csv:'submission.csv'}
 const text = value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]))
 const modelName = name=>name?text(t('runModel_'+name)):'—'
 const estimate = value=>Number.isFinite(value)? num(value,5) : '—'
@@ -105,6 +105,47 @@ function configDetails(run){
   </details>`
 }
 
+function calibrationPanel(group,points){
+  const ticks=[0,50,100]
+  const valid=points.filter(p=>[p.observed,p.predicted].every(x=>Number.isFinite(x)&&x>=0&&x<=1))
+  const coords=valid.map(p=>[34+190*p.predicted,206-190*p.observed])
+  const color=group==='1'?'#6452e9':'#008a80'
+  return `<section>
+    <b>STUDYTYPE ${group}</b>
+    ${!coords.length?`<p>${t('noRunBins')}</p>`:`<svg viewBox="0 0 251 239" role="img" aria-label="${t('calibrationPlot')} · ${group}">
+      ${ticks.map(n=>`<path d="M${34+1.9*n} 16v190M34 ${206-1.9*n}h190" fill="none" stroke="#dae0ee"/>
+        <text x="${34+1.9*n}" y="226" text-anchor="middle">${n}%</text>
+        <text x="29" y="${210-1.9*n}" text-anchor="end">${n}%</text>`).join('')}
+      <path d="M34 206L224 16" stroke="#838fa9" stroke-dasharray="5 4"/>
+      <polyline points="${coords.map(p=>p.join(',')).join(' ')}" fill="none" stroke="${color}" stroke-width="2"/>
+      ${coords.map(([x,y],i)=>`<circle cx="${x}" cy="${y}" r="4.8" fill="${color}" stroke="white">
+        <title>${num(100*valid[i].predicted,1)}% → ${num(100*valid[i].observed,1)}% · n = ${num(valid[i].n)}</title>
+      </circle>`).join('')}
+    </svg>`}
+  </section>`
+}
+
+function reportDetail(report,name){
+  const row=report.models[name]
+  const groups=['1','2']
+  const interval=key=>`${estimate(row.means[key])}<small>${row.ci95[key].map(estimate).join(' – ')}</small>`
+  const timed=(group,key)=>{
+    const item=row.time_metrics[group][key]
+    return `${estimate(item.mean)}<small>${num(item.supported)} / ${num(report.design.folds*report.design.repeats)}</small>`
+  }
+  return `<div class="row"><div><b>Score</b> · ${interval('score')}</div><span>${t('runHorizon')} · ${num(report.horizon)}</span></div>
+    <div class="scroll"><table><thead><tr><th>${t('measure')}</th><th>STUDYTYPE 1</th><th>STUDYTYPE 2</th></tr></thead><tbody>
+      <tr><td>Harrell C ↑</td>${groups.map(g=>`<td>${interval('c'+g)}</td>`).join('')}</tr>
+      ${[['brier','Brier ↓'],['auc','AUC ↑'],['uno','Uno C ↑']].map(([key,label])=>`<tr><td>${label}</td>
+        ${groups.map(g=>`<td>${timed(g,key)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>
+    <p>${t('runIntervals')}</p>
+    <h3>${t('calibrationPlot')}</h3>
+    <div class="run-plots">${groups.map(g=>calibrationPanel(g,row.calibration[g])).join('')}</div>
+    <p>${t('runAxes')}</p>
+    <p>${t('runLimitations')}</p>`
+}
+
 function runFiles(run){
   const download=(kind,label,primary=false)=>`<button type="button" data-action="runDownload" data-kind="${kind}"
     data-run="${text(run.id)}" class="btn ${primary?'primary':'secondary'} small">${icon('download',15)}${t(label)}</button>`
@@ -112,10 +153,11 @@ function runFiles(run){
     return run.done>0?`<div class="actions">${download('json','runCheckpoint')}</div>`:''
   }
   return `<div class="actions">
-    ${download('html','runReport',true)}${download('json','runData')}
+    <button type="button" data-action="reviewRun" data-run="${text(run.id)}" class="btn primary small">${icon('models',15)}${t('reviewRun')}</button>
+    ${download('html','runReport')}${download('json','runData')}
     ${download('masked','runMaskedCSV')}
     ${run.config.masked===false?download('csv','runFullCSV'):''}
-  </div><div class="detail">${t('runModelExport')} · ${modelName(run.export_model)} · ${t('runMasked')}
+  </div><div class="detail">${t('runModelExport')} · ${modelName(run.export_model)} · ${t('runExportHint')}
     ${run.config.masked===false?t('runFullHint'):''}</div>`
 }
 
@@ -146,15 +188,24 @@ function compareRows(a,b){
   function keys(x,y){
     return [...new Set([...Object.keys(x),...Object.keys(y)])]
   }
-  row(t('runModelExport'),modelName(a.export_model),modelName(b.export_model))
-  for(const key of keys(a.config,b.config)){
-    row(text(t(labels[key]||key)),setting(key,a.config[key]),setting(key,b.config[key]))
+
+  function scores(label,left,right){
+    for(const [key,metric] of metrics){
+      const x=left?.[key],y=right?.[key]
+      const delta=Number.isFinite(x)&&Number.isFinite(y)?(y>x?'+':'')+estimate(y-x):'—'
+      row(`${label} · ${metric}`,estimate(x),estimate(y),delta)
+    }
   }
-  const digest=value=>value?`<code>${text(value)}</code>`:'—'
-  for(const name of ['hashes','outputs']){
-    const x=a[name]||{},y=b[name]||{}
-    for(const key of keys(x,y)){
-      row(`SHA-256 · ${text(key)}`,digest(x[key]),digest(y[key]))
+  row(t('model'),modelName(a.config.model),modelName(b.config.model))
+  if(a.config.model==='all'||b.config.model==='all'){
+    row(t('runModelExport'),modelName(a.export_model),modelName(b.export_model))
+  }
+  if(a.export_model!==b.export_model){
+    scores(t('runModelExport'),a.metrics[a.export_model],b.metrics[b.export_model])
+  }
+  for(const name of keys(a.metrics,b.metrics)){
+    if(a.metrics[name]&&b.metrics[name]||a.config.model==='all'||b.config.model==='all'){
+      scores(modelName(name),a.metrics[name],b.metrics[name])
     }
   }
   const removed=a.features.filter(x=>!b.features.includes(x))
@@ -163,11 +214,14 @@ function compareRows(a,b){
   const changes=[removed,added].map((names,i)=>names.length?
     `<strong>${t(i?'runAddedFeatures':'runRemovedFeatures')}</strong> <code>${names.map(text).join(', ')}</code>`:'').filter(Boolean)
   row(t('runFeatures'),features(a),features(b),changes.join('<br>')||t('noChange'))
-  for(const name of keys(a.metrics,b.metrics)){
-    for(const [key,label] of metrics){
-      const x=a.metrics[name]?.[key],y=b.metrics[name]?.[key]
-      const delta=Number.isFinite(x)&&Number.isFinite(y)?(y>x?'+':'')+estimate(y-x):'—'
-      row(`${modelName(name)} · ${label}`,estimate(x),estimate(y),delta)
+  for(const key of keys(a.config,b.config)){
+    if(key!=='model')row(text(t(labels[key]||key)),setting(key,a.config[key]),setting(key,b.config[key]))
+  }
+  const digest=value=>value?`<code>${text(value)}</code>`:'—'
+  for(const name of ['hashes','outputs']){
+    const x=a[name]||{},y=b[name]||{}
+    for(const key of keys(x,y)){
+      row(`SHA-256 · ${text(key)}`,digest(x[key]),digest(y[key]))
     }
   }
   return rows.join('')
@@ -274,7 +328,7 @@ export function benchmarkControls(ui){
       const next=JSON.stringify(state)
       if(next!==signature){
         runs=state.runs
-        $('#run-storage').innerHTML=icon(state.encrypted?'lock':'shield',16)+t(state.encrypted?'runEncrypted':'runUnencrypted')
+        $('#run-storage').innerHTML=icon(state.encrypted?'lock':'info',16)+t(state.encrypted?'runEncrypted':'runUnencrypted')
         renderRuns()
         signature=next
       }
@@ -336,11 +390,14 @@ export function benchmarkControls(ui){
         selected=response.id
         notify(t('runAdded'))
         if(!$('#run-list'))return
+        config.masked=true
+        $('#bm-full').checked=false
+        $('#run-export-note').textContent=t('runMasked')
         renderSource()
         $('#run-list').scrollTop=0
         $('#run-form .feedback').textContent=''
         await refreshRuns()
-        if(innerWidth<=820)$('#run-list').scrollIntoView({block:'center'})
+        if(innerWidth<=820)$('#run-list')?.scrollIntoView({block:'center'})
       })
     }
     refreshRuns()
@@ -351,7 +408,7 @@ export function benchmarkControls(ui){
     actions:{
       refreshRuns,
       runImport:()=>show(t('chooseData'),`
-        <p>${t('importHint')}</p><details><summary>${t('format')}</summary><p>${t('schemaHint')}</p></details>
+        <p>${t('runDataHint')}</p><details><summary>${t('format')}</summary><p>${t('schemaHint')}</p></details>
         ${fileInput('run-train','train.csv')}${fileInput('run-test','test.csv')}
         <div class="feedback" role="alert"></div>
         <div class="actions">${button('useRunFiles','useFiles','check','primary')}${button('close','cancel')}</div>`),
@@ -384,10 +441,27 @@ export function benchmarkControls(ui){
         notify(t('runCancelledNote'))
         await refreshRuns()
       }),
+      reviewRun:element=>processAction(async()=>{
+        const run=runs.find(item=>item.id===element.dataset.run)
+        if(!run||run.status!=='completed')return
+        const blob=await transport('run-file',post({id:run.id,kind:'json'}),true,run.outputs['benchmark.json'])
+        const report=JSON.parse(await blob.text())
+        if(!runs.some(item=>item.id===run.id))return
+        const options=Object.keys(report.models).map(name=>[name,modelName(name)])
+        show(t('reviewRun')+' · '+shortId(run),`
+          <div class="run-review">
+            <label class="run-field">${t('model')}${control('detail',options,run.export_model)}</label>
+            <div id="run-detail"></div>
+          </div>`)
+        const select=$('#bm-detail')
+        select.onchange=()=>{$('#run-detail').innerHTML=reportDetail(report,select.value)}
+        select.onchange()
+      }),
       runDownload:element=>processAction(async()=>{
         const {run:id,kind}=element.dataset
         const blob=await transport('run-file',post({id,kind}),true)
-        saveFile(blob,formats[kind])
+        const run=runs.find(r=>r.id===id)
+        saveFile(blob,kind==='json'&&run?.status!=='completed'?'checkpoint.json':formats[kind])
       })
     }
   }

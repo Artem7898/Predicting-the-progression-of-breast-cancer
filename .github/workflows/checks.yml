@@ -28,3 +28,21 @@ jobs:
           python -m bcp evaluate
           python -m bcp predict --out submission.csv
           python -m bcp validate submission.csv
+      - name: Run browser workflows with synthetic data
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/browser-libs"
+          export PYTHONPATH="$PWD"
+          CHROMIUM_PATH=$(command -v google-chrome)
+          export CHROMIUM_PATH
+          for package in playwright playwright-core; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$package.tgz" "https://registry.npmjs.org/$package/-/$package-1.62.1.tgz"
+          done
+          echo "1982556a882b246ccb7c16337fab5e4e790292b69f835a2db1011dddc440ed98  $RUNNER_TEMP/playwright.tgz" | sha256sum --check
+          echo "954be1e183d0ddb9748fe0d2d08b0b66a9210c74dd75c397aeb70303b9f08a00  $RUNNER_TEMP/playwright-core.tgz" | sha256sum --check
+          for package in playwright playwright-core; do
+            mkdir -p "$NODE_PATH/$package"
+            tar -xzf "$RUNNER_TEMP/$package.tgz" --strip-components=1 -C "$NODE_PATH/$package"
+          done
+          node tests/browser/account.cjs

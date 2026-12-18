@@ -16,6 +16,7 @@ from .calibration_plot import calibration_svg
 from .cohorts import Cohort, public_cohorts, training_cohort
 from .competitors import grids
 from .data import MAX_BYTES, InputError, _cohort, test_eligibility, test_ids
+from .demo import demo_data
 from .intervals import intervals
 from .metrics import concordance
 from .research_report import research_html
@@ -207,6 +208,7 @@ def _finish(
     stop()
     report["cutoff_year"] = cutoff
     report["eligibility"] = run.eligibility
+    report["demo"] = run.demo
     report["holdouts"] = transfer(cohort, spec, cutoff)
     stop()
     files = {}
@@ -340,7 +342,7 @@ def execute(args: argparse.Namespace) -> None:
     config.update(model=args.model, cutoff_year=args.cutoff_year, masked=False)
     run = Run.create(
         source="cli",
-        demo=False,
+        demo=hashes.get("train") == sha256(demo_data()[0]).hexdigest(),
         total=spec.folds * spec.repeats,
         config=config,
         hashes=hashes,
