@@ -6,6 +6,17 @@ OncoLens estimates the risk and timing of metastatic breast cancer progression f
 
 > **Research use only. OncoLens is not a medical device. Do not use it to guide treatment.** Clinical accuracy remains unverified. Feature contributions explain model scores and cannot establish why an outcome occurred.
 
+## Interactive demo and video guides
+
+**[Interactive demo · HTML](docs/media/OncoLens-demo.html)** · On GitHub, click **Download raw file** and open the saved HTML file in your browser. It works offline without installation. Explore the survival curves, inspect a synthetic patient record, switch between three models and export 312 sample predictions.
+
+The videos walk through the [full local app](QUICKSTART.md), from importing CSV files to comparing benchmark runs and validating `submission.csv`. These steps require the local server. Both guides include [synthesized narration](docs/media/VOICES.md), on-screen captions and highlighted controls in Full HD (1920 × 1080).
+
+| Language | Video | Captions |
+| --- | --- | --- |
+| English | [Download MP4 · 4:37](https://raw.githubusercontent.com/Artem7898/Predicting-the-progression-of-breast-cancer/04766b51a28269d60a28795bf62e95bc3965aa41/docs/media/OncoLens-EN.mp4) | [English SRT](docs/media/OncoLens-EN.srt) |
+| Русский | [Скачать MP4 · 4:15](https://raw.githubusercontent.com/Artem7898/Predicting-the-progression-of-breast-cancer/04766b51a28269d60a28795bf62e95bc3965aa41/docs/media/OncoLens-RU.mp4) | [Русские SRT](docs/media/OncoLens-RU.srt) |
+
 ## Where to start
 
 | Task | Guide |

@@ -1,0 +1,204 @@
+1
+00:00:00,625 --> 00:00:06,792
+In this OncoLens tutorial, we’ll go from
+importing data to checking a file of predictions.
+
+2
+00:00:06,917 --> 00:00:13,917
+All the records are fictional. This tool is for research only.
+Never use its predictions to choose treatment.
+
+3
+00:00:14,375 --> 00:00:22,042
+After installation, open a terminal in the project folder.
+Activate the environment and run bcp serve.
+
+4
+00:00:22,167 --> 00:00:27,875
+Leave the terminal running. On the same computer,
+enter the address shown here in your browser.
+
+5
+00:00:28,000 --> 00:00:33,792
+Choose English or Russian at the top right.
+The guest session opens with sample data.
+
+6
+00:00:33,917 --> 00:00:40,458
+On Overview, the first card separates the records used
+for training from the test records that need predictions.
+
+7
+00:00:40,583 --> 00:00:47,167
+Scroll down. These curves estimate the proportion
+of patients who remain progression-free over time.
+
+8
+00:00:47,292 --> 00:00:54,250
+Set the time range to 365 days.
+Click a group name to hide its curve temporarily.
+
+9
+00:00:54,708 --> 00:00:58,917
+To import files, scroll back up
+and select Create account.
+
+10
+00:00:59,042 --> 00:01:05,542
+Enter a username and a password
+of at least 12 characters. Repeat the password, then confirm.
+
+11
+00:01:05,667 --> 00:01:11,958
+Click Import data. To follow along with this tutorial,
+expand the section with sample files.
+
+12
+00:01:12,083 --> 00:01:18,417
+Download both examples. You can also use them
+as templates for the training and test sets.
+
+13
+00:01:18,542 --> 00:01:24,583
+Use one row per patient in each file.
+Include a unique identifier and the study type.
+
+14
+00:01:24,708 --> 00:01:30,625
+The training file also needs the day of progression
+or last follow-up, and an event indicator.
+
+15
+00:01:30,750 --> 00:01:37,792
+Use only the first 99 days of treatment for predictors.
+Keep the patients in the two sets separate.
+
+16
+00:01:37,917 --> 00:01:45,833
+Select train.csv in the top field and test.csv below.
+Only use de-identified data.
+
+17
+00:01:45,958 --> 00:01:52,583
+Click Run analysis. The badge on Overview
+confirms that your imported files are now in use.
+
+18
+00:01:53,042 --> 00:01:58,542
+Open Patients. Use the study type filter
+to show only clinical trials.
+
+19
+00:01:58,667 --> 00:02:03,583
+Search by row number and click the record
+to open it. Let’s look at row one.
+
+20
+00:02:03,708 --> 00:02:10,417
+For this fictional record, the model estimates
+an 8.4 percent risk of progression by the end of year one.
+
+21
+00:02:10,542 --> 00:02:17,292
+The bars show how each feature affected the risk score.
+They cannot establish what caused the disease.
+
+22
+00:02:17,750 --> 00:02:23,583
+Close the record and open Models.
+Here you can compare three options on the same data.
+
+23
+00:02:23,708 --> 00:02:31,167
+The overall score averages the two concordance indices.
+A higher score means a better ranking of risk.
+
+24
+00:02:31,292 --> 00:02:37,458
+Select the Cox model to update the predictions.
+For this example, switch back to the ensemble.
+
+25
+00:02:37,583 --> 00:02:45,208
+Click Download HTML to save a report with calibration,
+feature importance and the model’s limitations.
+
+26
+00:02:45,667 --> 00:02:51,458
+For a more detailed evaluation, open Benchmark.
+Choose Random Survival Forest.
+
+27
+00:02:51,583 --> 00:02:59,083
+Keep three folds, one repeat
+and a 365-day horizon. Click Start benchmark.
+
+28
+00:02:59,208 --> 00:03:04,542
+The queue tracks completed folds.
+You can cancel a running job here if needed.
+
+29
+00:03:04,667 --> 00:03:10,750
+When the run finishes, click View report.
+Look below the scores for their confidence intervals.
+
+30
+00:03:10,875 --> 00:03:18,333
+Scroll down in the report. Points near the diagonal
+show closer agreement between predicted and observed risk.
+
+31
+00:03:18,458 --> 00:03:25,167
+Close the report and start another run
+with the same settings. This time, choose XGBoost.
+
+32
+00:03:25,292 --> 00:03:31,708
+Below the run history, compare the settings and metrics.
+Check that both models used the same data.
+
+33
+00:03:32,167 --> 00:03:39,458
+Go back to Overview. Click the arrow
+next to Download CSV to see both export options.
+
+34
+00:03:39,583 --> 00:03:47,750
+In masked.csv, row numbers replace the original identifiers.
+Use this version for internal analysis.
+
+35
+00:03:47,875 --> 00:03:55,167
+For the competition, download submission.csv.
+It preserves the original identifiers from the test set.
+
+36
+00:03:55,292 --> 00:04:02,083
+On Validate CSV, try the masked file first.
+Run the check to see the identifier mismatch.
+
+37
+00:04:02,208 --> 00:04:09,625
+Now select submission.csv and validate again.
+The green message confirms that the file passed.
+
+38
+00:04:09,750 --> 00:04:16,792
+The file has two columns and one prediction per patient.
+You still need to submit it to the competition separately.
+
+39
+00:04:17,250 --> 00:04:23,500
+When you finish, open the account menu.
+Choose Clear data, then confirm to clear the session.
+
+40
+00:04:23,625 --> 00:04:29,333
+The demo returns. The run history
+and any files in your downloads folder are still there.
+
+41
+00:04:29,458 --> 00:04:35,708
+Before submitting, double-check the dataset,
+the selected model and the prediction file.
