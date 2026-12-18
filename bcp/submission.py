@@ -46,3 +46,22 @@ def make_submission(ids: list[str], predictions: list[float]) -> bytes:
             raise InputError("prediction")
         writer.writerow([identifier, number])
     return buffer.getvalue().encode("utf-8")
+
+
+def aliases(ids: list[str]) -> list[str]:
+    """Return unique row aliases disjoint from all original identifiers."""
+    used = {identifier.rpartition("-")[0] for identifier in ids}
+    prefix = "row"
+    for counter in range(len(used) + 1):
+        if prefix not in used:
+            break
+        prefix = f"row{counter}"
+    return [f"{prefix}-{i:05d}" for i in range(1, len(ids) + 1)]
+
+
+def masked_submission(raw: bytes) -> bytes:
+    """Replace IDs in a validated submission without changing the score order."""
+    _, rows = read_table(raw)
+    ids = [row[0] for row in rows]
+    validate_submission(raw, ids)
+    return make_submission(aliases(ids), [float(row[1]) for row in rows])

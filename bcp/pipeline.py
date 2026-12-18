@@ -8,7 +8,7 @@ from typing import Any
 import pandas as pd
 
 from bcp.analysis import analyze
-from bcp.data import load_data
+from bcp.data import load_data, test_eligibility
 from bcp.submission import make_submission
 
 DataLoader = Callable[[bytes, bytes], tuple[pd.DataFrame, pd.DataFrame, list[str]]]
@@ -41,6 +41,7 @@ class Pipeline:
     load: DataLoader = load_data
     evaluate: Evaluator = analyze
     write: SubmissionWriter = make_submission
+    check_eligibility: Callable[[bytes], dict[str, int] | None] = test_eligibility
 
     def run(
         self, train: bytes, test: bytes, model: str = "ensemble"
@@ -56,6 +57,7 @@ class Pipeline:
         report.update(
             {
                 "count": len(training),
+                "eligibility": self.check_eligibility(test),
                 "events": int(training["PROGRESS"].sum()),
                 "median": next((d for d, s in _curve(training) if s <= 0.5), None),
                 "curves": [_curve(training[training["STUDYTYPE"] == group]) for group in (1, 2)],

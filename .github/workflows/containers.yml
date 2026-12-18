@@ -1,0 +1,42 @@
+name: Local containers
+on:
+  push:
+    paths:
+      - 'bcp/**'
+      - 'requirements.lock'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker/**'
+      - 'compose.yaml'
+      - 'scripts/check-platform.sh'
+      - '.github/workflows/containers.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build on target hardware
+        run: docker build --platform linux/${{ matrix.arch }} -t oncolens:local .
+      - name: Verify native extensions and survival estimators
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,noexec,mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python \
+            oncolens:local -c 'from bcp.competitors import grids; assert len(grids()) == 7'
+      - name: Verify isolated Compose service on loopback
+        run: bash scripts/check-platform.sh

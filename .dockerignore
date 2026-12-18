@@ -7,3 +7,4 @@
 !bcp/web/index.html
 !bcp/web/logo.svg
 !bcp/web/cells.webp
+!docker/arm64-build.lock

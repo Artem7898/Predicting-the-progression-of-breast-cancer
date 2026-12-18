@@ -361,3 +361,28 @@ form[data-credentials]>.btn{margin-top:20px;width:100%}
   .actions .export-actions .btn{padding:0 6px}
   .export-actions button:first-child svg{display:none}
 }
+
+/* The full workspace has five tabs. Keep labels legible at tablet widths. */
+@media(min-width:821px) and (max-width:1110px){
+  nav:has(a[href="#benchmark"]){gap:14px}
+  nav:has(a[href="#benchmark"]) a{font-size:13px;gap:5px}
+}
+@media(min-width:821px) and (max-width:970px){
+  nav:has(a[href="#benchmark"]) a svg{display:none}
+}
+@media(max-width:650px){
+  nav:has(a[href="#benchmark"]){gap:3px}
+  nav:has(a[href="#benchmark"]) a{font-size:11px}
+  nav .wide-label{display:none}
+}
+@media(min-width:651px){
+  nav .compact-label{display:none}
+}
+@media(max-width:380px){
+  nav:has(a[href="#benchmark"]) a{font-size:10px;letter-spacing:-.2px}
+}
+.eligibility{background:#fff6e6;color:#824e0e;margin:0}
+.eligibility p{margin:5px 0;color:inherit;font-size:13px}
+.research-download{display:flex;align-items:center;gap:16px;flex-wrap:wrap;justify-content:space-between}
+.research-download>div{flex:1;min-width:min(100%,335px)}
+.research-download p{margin:6px 0 0}

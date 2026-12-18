@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "OncoLens · Offline progression research workspace"
 requires-python = ">=3.12"
 dependencies = [
-  "numpy==2.5.5", "pandas==2.3.3", "scipy==1.18.1", "pydantic==2.14.4",
+  "cryptography==51.0.1", "numpy==2.5.5", "pandas==2.3.3", "scipy==1.18.1", "pydantic==2.14.4",
   "pyyaml==6.0.5", "scikit-learn==1.9.1", "scikit-survival==0.28.0", "xgboost-cpu==3.4.1", "lifelines==0.30.3",
 ]
 
