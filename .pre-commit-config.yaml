@@ -6,6 +6,12 @@ repos:
         entry: 'Private data and generated artifacts must stay outside Git'
         language: fail
         files: '(?i)(^|/)(data|artifacts|reports|outputs)/|(^|/)\.bcp-|\.(enc|csv|tsv|xlsx?|parquet|pkl|joblib|jsonl?|ndjson|zip|onnx|feather|dcm|sav|sas7bdat|rds|sqlite|db)(\.gz)?$'
+      - id: prevent-key-files
+        name: Block private key containers and local environment files
+        entry: 'Keep secrets outside Git and use placeholders in templates'
+        language: fail
+        files: '(?i)(^|/)(\.env(rc|\..+)?|\.pypirc|\.netrc|id_(rsa|dsa|ecdsa|ed25519))$|\.(pem|key|p12|pfx|jks|keystore)$'
+        exclude: '(^|/)\.env\.(example|sample)$'
       - id: secrets
         name: Detect secrets offline
         entry: detect-secrets-hook --no-verify

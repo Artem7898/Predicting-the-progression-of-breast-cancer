@@ -16,6 +16,7 @@ OncoLens estimates the risk and timing of metastatic breast cancer progression f
 | Manage access, benchmark jobs, run history and encryption | [Local operation](docs/local.md) |
 | Review the historical cohorts, estimates and limitations | [Validation report](docs/validation.md) |
 | Prepare a release | [Release guide](docs/release.md) |
+| Protect the repository or report a security concern | [Security](SECURITY.md) |
 
 ## Data flow
 

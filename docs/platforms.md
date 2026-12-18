@@ -57,6 +57,12 @@ docker build --secret id=proxy_ca,src=/path/to/approved-ca-bundle.pem -t oncolen
 
 The [Windows workflow](../.github/workflows/wsl.yml) separately checks Python, the CLI and loopback requests inside WSL2 and from Windows. Docker Desktop integration requires the additional check above.
 
+### If WSL2 setup stalls in CI
+
+A Windows Server 2025 [runner VM can freeze during WSL2 startup](https://github.com/actions/runner-images/issues/14938#issuecomment-7313690393). The last log line alone cannot identify the cause. CI verifies the Ubuntu 24.04 image against the SHA-256 from a [pinned Microsoft distribution catalog](https://github.com/microsoft/WSL/blob/5901a8a6d052a28795484495a1803fa6d62ee646/distributions/DistributionInfo.json), then imports it as an isolated `OncoLensCI` distribution using `wsl.exe --import … --version 2`. You can leave the default distribution on your computer unchanged.
+
+Each Windows VM has a 12-minute job timeout. If provisioning fails or the runner stops reporting, `retry` makes one attempt on a fresh VM. To exercise that path, select **Actions → Windows WSL2 → Run workflow → Skip the first VM**. A skipped retry is expected when the first run passes. For a test failure, inspect **Test a non-root Linux install, CLI and Windows loopback access**. The final `ubuntu-on-windows` check requires this step to pass. Reported test failures do not trigger a retry.
+
 ## Isolation and storage
 
 - [Compose](../compose.yaml) publishes only `127.0.0.1:3000:3000` on the project bridge. It sets `BCP_CONTAINER_NETWORK=1` so the web server can accept traffic on the container interface. Leave that setting unset for native `bcp serve`. Do not enable host networking or attach untrusted containers to the bridge.

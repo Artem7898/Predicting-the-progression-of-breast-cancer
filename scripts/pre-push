@@ -1,0 +1,24 @@
+#!/bin/sh
+# Local safeguard only. GitHub rulesets enforce these checks across clones.
+set -eu
+while IFS= read -r update; do
+    # Read from the right because a local revision expression can contain spaces.
+    remote_oid=${update##* }
+    prefix=${update% *}
+    remote_ref=${prefix##* }
+    case "$remote_ref" in
+        refs/heads/main)
+            echo 'Push blocked. Use a feature branch and a pull request for main.' >&2
+            exit 1
+            ;;
+        refs/tags/v*)
+            # Git sends a zero object ID for a new ref (SHA-1 or SHA-256).
+            case "$remote_oid" in
+                ''|*[!0]*) ;;
+                *) continue ;;
+            esac
+            echo 'Push blocked. Existing release tags cannot be changed or deleted.' >&2
+            exit 1
+            ;;
+    esac
+done

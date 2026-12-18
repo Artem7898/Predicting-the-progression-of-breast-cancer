@@ -1,0 +1,3 @@
+# POSIX interpreters need LF even when a Windows checkout enables core.autocrlf.
+scripts/pre-push text eol=lf
+*.sh text eol=lf
