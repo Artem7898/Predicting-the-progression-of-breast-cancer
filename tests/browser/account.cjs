@@ -60,9 +60,10 @@ for name, raw in sample_files(n_test=7).items():
   const action = key=>page.locator('[data-action="'+key+'"]').first().click()
   const navigate = key=>page.locator('nav [href="#'+key+'"]').click()
   const analyze = async key=>{
-    const pending = page.waitForResponse(root+'/api/novartis-analyze')
-    await action(key)
-    const response = await pending
+    const [response] = await Promise.all([
+      page.waitForResponse(root+'/api/novartis-analyze'),
+      action(key)
+    ])
     assert(response.ok())
     const {report,csv} = await response.json()
     assert.equal(csv, undefined)
@@ -75,6 +76,8 @@ for name, raw in sample_files(n_test=7).items():
   await action('import')
   await action('novartis')
   await page.locator('#novartis-folder').setInputFiles(folder)
+  // Directory enumeration and the browser's change event are asynchronous.
+  await page.locator('dialog .file small').filter({hasText:'19 CSV'}).waitFor()
   const first = await analyze('analyze')
   await page.locator('.novartis-summary').waitFor()
   await page.locator(".novartis-summary summary").click()
@@ -86,7 +89,7 @@ for name, raw in sample_files(n_test=7).items():
   await page.locator('#list tbody').waitFor()
   assert.equal(await page.locator('#list tbody tr').count(), 7)
   await navigate('models')
-  await page.locator('.novartis-summary').waitFor()
+  await page.locator('tr.chosen').waitFor()
   assert.equal(await page.locator('tr.chosen td').nth(1).textContent(), '—')
   assert.equal(await page.locator('tr.chosen td').nth(3).textContent(), '—')
   const {manifest,model} = await analyze('use-cox')
@@ -111,6 +114,7 @@ for name, raw in sample_files(n_test=7).items():
   await navigate('benchmark')
   assert(await page.locator('#run-start').isDisabled())
   await navigate('overview')
+  await page.locator('.stats').waitFor()
   await page.locator('.novartis-summary').waitFor()
   await action('import')
   await action('reset')
@@ -263,4 +267,14 @@ async function main() {
     await browser.close()
   }
 }
-main().catch(err=>{console.error(err); process.exitCode = 1})
+main().catch(err=>{
+  // A check annotation identifies the failing test without embedding page contents.
+  if (process.env.GITHUB_ACTIONS) {
+    const frames = String(err.stack).match(/(?:account|benchmark)\.cjs:\d+:\d+/g) || []
+    const kind = String(err.name).replace(/[^a-zA-Z]/g,'')
+    const operation = String(err.message).match(/^(?:locator|page|browser)\.\w+/)?.[0] || ''
+    console.error('::error title=Browser workflow::'+[kind,operation,...frames].join(' '))
+  }
+  console.error(err)
+  process.exitCode = 1
+})
