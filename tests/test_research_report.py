@@ -75,3 +75,12 @@ def test_reject_substitution(report: dict[str, Any]) -> None:
     report["models"]["cox"]["means"]["c1"] = float("inf")
     with pytest.raises(ValueError):
         research_html(report, calibration_svg(report))
+
+
+def test_demo_and_early_follow_up(report: dict[str, Any]) -> None:
+    report["demo"] = True
+    report["eligibility"] = {"early": 8, "missing": 2}
+    html = research_html(report, calibration_svg(report)).decode()
+    assert "Synthetic demonstration" in html
+    assert "before day 99 for 8 subjects" in html
+    assert "Дата неизвестна у 2" in html

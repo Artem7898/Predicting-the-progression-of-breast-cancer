@@ -389,7 +389,7 @@ const actionsMap={
   ...benchmark?.actions,
   downloadReport:()=>processAction(async()=>{
     const file=await request('report',source.train,source.test,data.model)
-    saveFile(file,'OncoLens.html')
+    saveFile(file,'report.html')
   }),
   close:()=>modal.close(),import:importData,all:()=>filters=initialFilters(),
   formatExport:exportChoices,

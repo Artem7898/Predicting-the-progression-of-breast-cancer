@@ -247,6 +247,18 @@ def research_html(report: dict[str, Any], plot: bytes) -> bytes:
             "Local training CSV. PROGRESS and PROGRESSDAY define the event and follow-up time. Estimates apply only to this sample.",
         )
     )
+    if report.get("demo"):
+        source = _tr(
+            "Синтетическое демо. Все участники вымышлены.",
+            "Synthetic demonstration. All records are fictional.",
+        )
+    follow_up = report.get("eligibility")
+    if follow_up and (follow_up["early"] or follow_up["missing"]):
+        early, missing = int(follow_up["early"]), int(follow_up["missing"])
+        source += "</p><p>" + _tr(
+            f"В тестовой выборке наблюдение закончилось до дня 99 у {early} человек. Дата неизвестна у {missing}. Проверьте критерии включения.",
+            f"Test follow-up ended before day 99 for {early} subjects. The date is missing for {missing}. Review eligibility.",
+        )
     models = report["models"]
     order = sorted(
         (name for name in _LABELS if name in models),
@@ -284,7 +296,7 @@ def research_html(report: dict[str, Any], plot: bytes) -> bytes:
 {_time_table(models, order, folds)}
 <p class="note">{_tr("Для Brier лучше меньшие значения, для зависящей от времени AUC и C-индекса Уно — большие. Оценки учитывают цензурирование с помощью весов IPCW.", "Lower Brier scores and higher time-dependent AUC and Uno C are preferable. Inverse probability of censoring weights (IPCW) account for censoring.")}</p>
 <h2><i>03</i>{_tr("Калибровка", "Calibration")}</h2>
-<p>{_tr("Показаны базовые модели. Выше диагонали наблюдаемый риск превышает прогноз. Группы без достаточного срока наблюдения пропущены.", "Base models only. Above the diagonal, observed risk exceeds the prediction. Groups without sufficient follow-up are omitted.")}</p>
+<p>{_tr("Показаны базовые модели. Выше диагонали наблюдаемый риск превышает прогноз. Скрыты группы менее пяти человек и оценки без достаточного срока наблюдения.", "Base models only. Above the diagonal, observed risk exceeds the prediction. Groups below five subjects or with insufficient follow-up are omitted.")}</p>
 <div class="plot" tabindex="0"><img alt="Калибровка / Calibration · STUDYTYPE 1, 2" src="data:image/svg+xml;base64,{image}"></div>
 <h2><i>04</i>{_tr("Проверка переноса моделей", "Held-out validation")}</h2>
 <p>{_tr("Стрелка показывает направление от обучения к проверке. Использована первая конфигурация каждой базовой модели без подбора на целевой выборке. Различия в цензурировании между группами могут искажать оценки IPCW.", "Arrows run from training to testing. Each base model uses its first grid configuration without tuning on the destination cohort. Different censoring patterns can distort IPCW estimates.")}</p>

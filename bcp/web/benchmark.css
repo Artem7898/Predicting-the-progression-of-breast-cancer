@@ -121,3 +121,16 @@ progress::-moz-progress-bar{background:var(--accent)}
   .run-diff td,.run-diff th{padding:10px}
   #run-start{margin-top:12px}
 }
+dialog:has(.run-review){width:min(740px,94vw)}
+.run-review .run-field{flex-direction:row;align-items:center;gap:15px}
+.run-review .select{flex:1}
+#run-detail>.row{margin:18px 0;flex-wrap:wrap;gap:10px;color:var(--body);font-size:14px}
+#run-detail>.row b{color:var(--accent)}
+#run-detail table{font-variant-numeric:tabular-nums;min-width:420px;width:100%}
+#run-detail td,#run-detail th{padding:11px 13px}
+#run-detail small{display:block;color:var(--muted);font-size:11px;margin-top:3px}
+#run-detail p,.run-plots section p{font-size:13px}
+.run-plots{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.run-plots section{border:1px solid var(--line);padding:13px;border-radius:12px;font-size:13px}
+.run-plots svg{display:block;width:100%;max-width:300px;margin:auto;font-size:11px;fill:var(--body)}
+@media(max-width:540px){.run-plots{grid-template-columns:1fr}.run-review .run-field{align-items:stretch;flex-direction:column;gap:6px}}
