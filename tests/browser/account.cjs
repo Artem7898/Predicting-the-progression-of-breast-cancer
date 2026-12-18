@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const { execFileSync, spawn } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const { once } = require('node:events')
-const { mkdtemp, readFile, rm, stat } = require('node:fs/promises')
+const { mkdtemp, readdir, readFile, rm, stat } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { createInterface } = require('node:readline')
@@ -44,8 +44,36 @@ async function exported(page, action, filename, checksum, count=2) {
   return csv
 }
 
+async function selectFolder(page, folder) {
+  const picker = page.locator('#novartis-folder')
+  await picker.waitFor({state:'attached'})
+  assert(await picker.evaluate(input=>input.type==='file' && input.webkitdirectory))
+  if (!process.env.GITHUB_ACTIONS) {
+    await picker.setInputFiles(folder)
+    return
+  }
+  // Hosted Chrome can hang waiting for the native directory picker input event.
+  // Reproduce the browser's FileList contract from the same on-disk fixtures.
+  const paths = (await readdir(folder, {recursive:true})).filter(p=>p.endsWith('.csv'))
+  assert.equal(paths.length, 19)
+  const files = await Promise.all(paths.map(async path=>({
+    path, csv:await readFile(join(folder,path), 'utf8')
+  })))
+  await picker.evaluate((input, files)=>{
+    const transfer = new DataTransfer()
+    for (const {path,csv} of files) {
+      const file = new File([csv],path.split('/').at(-1),{type:'text/csv'})
+      Object.defineProperty(file,'webkitRelativePath',{value:'novartis/'+path})
+      transfer.items.add(file)
+    }
+    input.files = transfer.files
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+    input.dispatchEvent(new Event('change',{bubbles:true}))
+  }, files)
+}
+
 async function novartis(page, root, dir) {
-  // Use a real directory picker and a different cohort size from the public placeholder.
+  // Use a different cohort size from the public placeholder.
   const folder = join(dir, 'novartis')
   execFileSync('python', ['-c', `
 import os, sys
@@ -75,7 +103,7 @@ for name, raw in sample_files(n_test=7).items():
   }
   await action('import')
   await action('novartis')
-  await page.locator('#novartis-folder').setInputFiles(folder)
+  await selectFolder(page,folder)
   // Directory enumeration and the browser's change event are asynchronous.
   await page.locator('dialog .file small').filter({hasText:'19 CSV'}).waitFor()
   const first = await analyze('analyze')
