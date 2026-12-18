@@ -82,3 +82,15 @@ def intervals(
         key: np.percentile(values, [2.5, 97.5]).tolist()
         for key, values in {"c1": c1, "c2": c2, "score": (c1 + c2) / 2}.items()
     }
+
+
+def single_interval(
+    time: _Vector, event: _Vector, risk: _Vector, *, samples: int, seed: int
+) -> tuple[float, float]:
+    """Return a conditional 95% interval for one already scored study cohort."""
+    scores = _bootstrap(time, event, risk[None, :], samples, np.random.default_rng(seed))
+    valid = scores[np.isfinite(scores)]
+    if not valid.size:
+        raise ValueError("No comparable bootstrap samples")
+    low, high = np.percentile(valid, [2.5, 97.5])
+    return float(low), float(high)

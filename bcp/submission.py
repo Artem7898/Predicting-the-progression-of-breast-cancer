@@ -6,10 +6,27 @@ import math
 import re
 from numbers import Real
 
-from bcp.data import InputError, check_ids, read_table
+from bcp.data import MAX_BYTES, InputError, check_ids, read_table, test_ids
 
 _COLUMNS = ("USUBJID", "prediction")
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def reference_ids(content: bytes) -> list[str]:
+    """Accept the ordinary reference or a fully validated wide Novartis test table."""
+    try:
+        return test_ids(content)
+    except InputError as exc:
+        if str(exc) != "file_size" or len(content) > MAX_BYTES:
+            raise
+        # Preserve the ordinary size error for excessive rows or custom widths.
+        # The first pass already decoded UTF-8 and parsed this header successfully.
+        header = next(csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), strict=True))
+        if len(header) != 293:
+            raise
+    from .novartis_schema import test_ids as novartis_ids
+
+    return novartis_ids(content)
 
 
 def validate_submission(content: bytes, expected_ids: list[str]) -> None:

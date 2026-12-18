@@ -1,4 +1,4 @@
-"""Offline aggregate HTML for a standard three-fold OncoLens analysis."""
+"""Offline aggregate HTML for a standard or Novartis analysis."""
 
 from base64 import b64encode
 from hashlib import sha256
@@ -7,6 +7,7 @@ from typing import Any
 from .analysis import HORIZON_DAYS, MIN_BIN_SIZE
 from .data import _DATED, BASELINE
 from .demo import demo_data
+from .novartis_features import FEATURE_NAMES
 from .research_report import _CSS, _LABELS, _metric, _number, _table, _tr
 
 _STYLE = (
@@ -112,7 +113,7 @@ def _chart(group: str, bins: list[dict[str, float]]) -> str:
     )
 
 
-def _importance(values: dict[str, float]) -> str:
+def _importance(values: dict[str, float], *, novartis: bool) -> str:
     # Custom column names can themselves contain private information. Use the
     # original feature position, never infer a safe label from user-supplied text.
     ordered = sorted(enumerate(values.items(), 1), key=lambda row: -_fraction(row[1][1]))
@@ -120,7 +121,11 @@ def _importance(values: dict[str, float]) -> str:
     for index, (name, value) in ordered:
         weight = _fraction(value)
         match = _DATED.fullmatch(name)
-        if name in BASELINE or (match and match[1] in BASELINE):
+        if (
+            name in BASELINE
+            or (match and match[1] in BASELINE)
+            or (novartis and name in FEATURE_NAMES)
+        ):
             label = _tr(name, name)
         else:
             label = _tr(f"Признак {index}", f"Feature {index}")
@@ -166,8 +171,13 @@ def clinical_html(report: dict[str, Any], train: bytes) -> bytes:
         else _tr("Локальная обучающая выборка", "Local training cohort")
     )
     name = _tr(*_LABELS[model])
+    novartis = "novartis" in report
+    if novartis:
+        source = "Kaggle · Novartis"
     cards = [
-        (_tr("Итоговая оценка", "CV score"), _metric(selected["score"]), name),
+        ("C₂ · STUDYTYPE 2", _metric(selected["c2"]), name)
+        if novartis
+        else (_tr("Итоговая оценка", "CV score"), _metric(selected["score"]), name),
         (_tr("Обучающая выборка", "Training cohort"), int(report["count"]), source),
         (_tr("События", "Events"), int(report["events"]), "PROGRESS = 1"),
         (
@@ -185,13 +195,42 @@ def clinical_html(report: dict[str, Any], train: bytes) -> bytes:
         label = _tr(*_LABELS[key])
         if model == key:
             label = f"<strong>{label} ✓</strong>"
-        rows.append([label, *(_metric(row[k]) for k in ("c1", "c2", "score"))])
-    comparison = _table([_tr("Модель", "Model"), "STUDYTYPE 1", "STUDYTYPE 2", "Score"], rows)
+        cells = [label, *(_metric(row[k]) for k in ("c1", "c2", "score"))]
+        if novartis:
+            cells.append(f"{_metric(row['c2_low'])} – {_metric(row['c2_high'])}")
+        rows.append(cells)
+    headers = [_tr("Модель", "Model"), "STUDYTYPE 1", "STUDYTYPE 2", "Score"]
+    if novartis:
+        headers.append(_tr("95% ДИ для C₂", "95% CI for C₂"))
+    comparison = _table(headers, rows)
     plots = "".join(_chart(group, report["calibration"][group]) for group in ("1", "2"))
     digest = b64encode(sha256(_STYLE.encode()).digest()).decode("ascii")
     petals = "".join(
         f'<ellipse cy="-9" rx="7.7" ry="12.4" transform="rotate({a})"/>' for a in range(0, 360, 60)
     )
+    method = _tr(
+        "Для каждого из трёх блоков модель обучалась на двух других. Score усредняет два C-индекса Харрелла с равным весом. Значение 0,5 соответствует случайному ранжированию, 1 — безошибочному для всех сравнимых пар. Галочка отмечает выбранную модель.",
+        "Each of three folds is scored by a model fitted to the other two. Score averages both Harrell C-indices with equal weights. A value of 0.5 indicates chance-level ranking and 1 indicates correct ordering of every comparable pair. A check mark identifies the selected model.",
+    )
+    origin = _tr(
+        "Отсчёт ведётся от начала лечения. Риск оценивается без условия, что к 99-му дню прогрессирования ещё не было. Проверьте доступность признаков до события и единицы измерений.",
+        "Time starts at treatment initiation. The estimates do not condition on being progression-free at day 99. Verify predictor availability before each event and check measurement units.",
+    )
+    if novartis:
+        method = _tr(
+            "Пять разбиений по пациентам. C₂ рассчитан по всем отложенным прогнозам для реестра. "
+            "95% ДИ получен бутстрэпом при фиксированных прогнозах. "
+            "Для STUDYTYPE 1 нет размеченных данных, поэтому C₁ и общий Score недоступны. "
+            "Переносимость на клиническое исследование не проверена.",
+            "Five patient-level folds. C₂ uses pooled out-of-fold registry predictions. "
+            "The 95% bootstrap interval holds predictions fixed. "
+            "No trial labels are available, so C₁ and the combined Score are unavailable. "
+            "Performance in the trial is unknown.",
+        )
+        origin = _tr(
+            "Модели оценивают время после 99-го дня при условии отсутствия прогрессирования и цензурирования к этому дню. Дни в отчёте отсчитываются от начала лечения.",
+            "Models estimate time after day 99 conditional on remaining progression-free and under observation through day 99. Days in this report are measured from treatment initiation.",
+        )
     day = int(HORIZON_DAYS)
     return f"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8">
@@ -211,7 +250,7 @@ def clinical_html(report: dict[str, Any], train: bytes) -> bytes:
 <aside>{_tr("Только для исследований. Приложение не является медицинским изделием. Не используйте результаты для выбора лечения.", "Research use only. This software is not a medical device. Do not use these estimates to guide treatment.")}</aside>
 {_eligibility(report)}
 <h2><i>01</i>{_tr("Согласованность прогнозов", "Risk concordance")}</h2>
-<p>{_tr("Для каждого из трёх блоков модель обучалась на двух других. Score усредняет два C-индекса Харрелла с равным весом. Значение 0,5 соответствует случайному ранжированию, 1 — безошибочному для всех сравнимых пар. Галочка отмечает выбранную модель.", "Each of three folds is scored by a model fitted to the other two. Score averages both Harrell C-indices with equal weights. A value of 0.5 indicates chance-level ranking and 1 indicates correct ordering of every comparable pair. A check mark identifies the selected model.")}</p>
+<p>{method}</p>
 {comparison}
 <h2><i>02</i>{_tr(f"Калибровка риска к дню {day}", f"Day {day} risk calibration")}</h2>
 <p>{_tr("Для каждой группы сравниваются средний прогноз на отложенных данных и доля событий с поправкой на цензурирование по Каплану — Мейеру. Точки выше диагонали означают недооценку риска, ниже — переоценку.", "Each group compares the mean out-of-fold probability with the Kaplan–Meier event estimate adjusted for censoring. Points above the diagonal indicate underestimation of risk and points below indicate overestimation.")}</p>
@@ -219,10 +258,10 @@ def clinical_html(report: dict[str, Any], train: bytes) -> bytes:
 <p class="note">{_tr(f"В каждой страте до пяти групп по прогнозу. Скрыты группы менее чем из {MIN_BIN_SIZE} человек и оценки с недостаточным сроком наблюдения.", f"Up to five risk groups per stratum. Groups with fewer than {MIN_BIN_SIZE} participants and estimates with insufficient follow-up are omitted.")}</p>
 <section class="importance"><h2><i>03</i>{_tr("Важность признаков", "Feature importance")}</h2>
 <p>{_tr("Каждый процент показывает долю среднего абсолютного вклада в балл риска на всей обучающей выборке. Нестандартные названия заменены порядковыми номерами признаков.", "Percentages show each feature’s share of mean absolute contributions to risk scores across the full training cohort. Custom feature names are replaced with feature numbers in input order.")}</p>
-{_importance(report["importance"])}</section>
+{_importance(report["importance"], novartis=novartis)}</section>
 <section><h2><i>04</i>{_tr("Ограничения", "Limitations")}</h2>
 <h3>{_tr("Временное окно", "Time origin")}</h3>
-<p>{_tr("Отсчёт ведётся от начала лечения. Риск оценивается без условия, что к 99-му дню прогрессирования ещё не было. Проверьте доступность признаков до события и единицы измерений.", "Time starts at treatment initiation. The estimates do not condition on being progression-free at day 99. Verify predictor availability before each event and check measurement units.")}</p>
+<p>{origin}</p>
 <h3>{_tr("Применимость", "Generalizability")}</h3>
 <p>{_tr("C-индекс измеряет качество ранжирования. Малые группы и зависимое цензурирование могут искажать оценку калибровки. Вклад признака не доказывает причинную связь. Для оценки переносимости нужна независимая выборка.", "Concordance measures ranking accuracy. Small groups and informative censoring can distort calibration estimates. Feature contributions cannot establish causality. Assess generalizability in an independent cohort.")}</p></section>
 <footer>OncoLens · {_tr("Сводный отчёт. Храните его в защищённом месте.", "Aggregate report. Store this file securely.")}</footer>

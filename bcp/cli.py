@@ -1,9 +1,11 @@
 """Command line entry points for the offline research workflow."""
 
 import argparse
+import json
 import os
 import sys
 from hashlib import sha256
+from pathlib import Path
 from typing import Annotated, Final
 
 import yaml
@@ -13,7 +15,7 @@ from bcp.data import MAX_BYTES, test_ids
 from bcp.demo import demo_data
 from bcp.runs import Run, comparison, directory
 from bcp.storage import export_plaintext, local_path, read_local, write_local
-from bcp.submission import make_submission, validate_submission
+from bcp.submission import make_submission, reference_ids, validate_submission
 
 _REPORT: Final = "artifacts/report.json"
 _ModelName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
@@ -100,6 +102,68 @@ def _read_report() -> _Report:
     return _Report.model_validate_json(read_local(_REPORT, ".json", MAX_BYTES))
 
 
+def _novartis(folder: str, model: str) -> None:
+    """Keep competition results in their own versioned, optionally encrypted run."""
+    from bcp.clinical_report import clinical_html
+    from bcp.novartis import BOOTSTRAP, FOLDS, SEED, run_novartis
+    from bcp.novartis_schema import FILES, MAX_TOTAL_BYTES
+
+    remaining = MAX_TOTAL_BYTES
+    files = {}
+    for name in FILES:
+        raw = read_local(str(Path(folder) / name), ".csv", min(MAX_BYTES, remaining))
+        files[name] = raw
+        remaining -= len(raw)
+    report, submission = run_novartis(files, model)
+    html = clinical_html(report, files["train.csv"])
+    count = len(report["patients"])
+    run = Run.create(
+        source="cli",
+        status="completed",
+        done=FOLDS,
+        total=FOLDS,
+        demo=False,
+        config={
+            "format": "novartis",
+            "model": model,
+            "folds": FOLDS,
+            "seed": SEED,
+            "landmark": 99,
+            "horizon": 365,
+            "bootstrap": BOOTSTRAP,
+        },
+        hashes=report["manifest"],
+        features=list(report["importance"]),
+        metrics={row["model"]: {"c2": row["c2"]} for row in report["scores"]},
+        export_model=model,
+    )
+    summary = {
+        key: report[key]
+        for key in (
+            "novartis",
+            "count",
+            "events",
+            "median",
+            "model",
+            "scores",
+            "importance",
+            "calibration",
+            "manifest",
+        )
+    }
+    summary["config"] = run.config
+    run.record("report.json", json.dumps(summary, indent=2, allow_nan=False).encode())
+    run.record("report.html", html)
+    run.record("submission.csv", submission)
+    run.save()
+    print(directory(run.id))
+    print(f"Novartis | {FOLDS}-fold | n={count} | C1=n/a | Score=n/a")
+    for row in report["scores"]:
+        print(
+            f"{row['model']} C2={row['c2']:.6f} 95% CI [{row['c2_low']:.6f}, {row['c2_high']:.6f}]"
+        )
+
+
 def _print_scores(report: _Report) -> None:
     source = "DEMO" if report.config.demo else "CSV"
     print(f"{source} | CV | {report.config.model} | {_REPORT}")
@@ -142,6 +206,9 @@ def _parser() -> argparse.ArgumentParser:
     validate = commands.add_parser("validate", help="Check a submission against test IDs")
     validate.add_argument("submission")
     validate.add_argument("--test", help="Override the last run's test file")
+    novartis = commands.add_parser("novartis", help="Run the 19-CSV Novartis competition workflow")
+    novartis.add_argument("--data", required=True, help="Relative path to the extracted folder")
+    novartis.add_argument("--model", choices=("cox", "aft", "ensemble"), default="ensemble")
     bench = commands.add_parser("benchmark", help="Nested survival CV and calibration")
     source = bench.add_mutually_exclusive_group(required=True)
     source.add_argument(
@@ -199,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
             if not 1 <= args.port <= 65535:
                 raise ValueError("Invalid port")
             serve(args.port)
+        elif args.action == "novartis":
+            _novartis(args.data, args.model)
         elif args.action == "benchmark":
             from bcp.benchmark import execute
 
@@ -237,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
             _predict(args.out)
         else:
             ids = (
-                test_ids(read_local(args.test, ".csv", MAX_BYTES))
+                reference_ids(read_local(args.test, ".csv", MAX_BYTES))
                 if args.test is not None
                 else _verified_ids(_read_report())
             )

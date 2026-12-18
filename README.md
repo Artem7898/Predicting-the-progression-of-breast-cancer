@@ -26,6 +26,7 @@ The videos walk through the [full local app](QUICKSTART.md), from importing CSV 
 | Run the synthetic demo on Linux | [Five steps](QUICKSTART.md) |
 | Use Docker Compose or WSL2 | [Platform setup](docs/platforms.md) |
 | Prepare CSVs, interpret scores or train from the terminal | [User and developer guide](docs/guide.md) |
+| Import 19 Novartis CSVs, estimate C₂ and prepare a submission | [Kaggle · Novartis](docs/novartis.md) · [Notebook](notebooks/OncoLens-Novartis-Kaggle.ipynb) |
 | Manage access, benchmark jobs, run history and encryption | [Local operation](docs/local.md) |
 | Review the historical cohorts, estimates and limitations | [Validation report](docs/validation.md) |
 | Prepare a release | [Release guide](docs/release.md) |
@@ -36,6 +37,9 @@ The videos walk through the [full local app](QUICKSTART.md), from importing CSV 
 ```mermaid
 flowchart TD
     A["Synthetic data or local CSVs"] --> B["Check IDs and schema · retain days 0–99"]
+    N["Kaggle · Novartis · 19 CSV"] --> M["57 predictors · 5 folds · C₂ only"]
+    M --> F
+    N --> G
     B --> C["Training rows with time and event status"]
     C --> D["Fit preprocessing and models inside each fold"]
     D --> E["Held-out C by study type · equal-weight score"]

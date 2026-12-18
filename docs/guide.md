@@ -63,6 +63,8 @@ Guests can explore the built-in synthetic cohort. To import files or validate ag
 
 ## CSV format
 
+For [Kaggle · Novartis](novartis.md), use the 19-file folder importer or `bcp novartis`. The following section describes the standard two-CSV format.
+
 The repository includes a synthetic generator. Competition files are not bundled. Check any incoming dataset against the application schema before import.
 
 Use two comma-separated UTF-8 files with a unique header for each column, decimal points and one row per subject. Each file may contain up to 5 MiB, 10,000 data rows and 64 predictor columns before day filtering. A UTF-8 byte order mark is allowed.

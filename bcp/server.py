@@ -13,11 +13,11 @@ from pydantic import ValidationError
 
 from bcp.auth import SESSION_SECONDS, Access, AccountError
 from bcp.clinical_report import clinical_html
-from bcp.data import MAX_BYTES, InputError, test_ids
+from bcp.data import MAX_BYTES, InputError
 from bcp.demo import demo_data
 from bcp.jobs import Choice, RunQueue
 from bcp.pipeline import Pipeline
-from bcp.submission import masked_submission, validate_submission
+from bcp.submission import masked_submission, reference_ids, validate_submission
 
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -32,6 +32,20 @@ _ASSETS = {
     "/logo.svg": ("logo.svg", "image/svg+xml"),
 }
 _ACTIONS = frozenset({"login", "register", "logout", "clear", "delete"})
+_NOVARTIS = frozenset({"novartis-analyze", "novartis-export", "novartis-report"})
+
+
+def _file_sizes(pairs: list[tuple[str, Any]]) -> dict[str, int]:
+    # The compact JSON object describes the exact order and lengths of the
+    # concatenated CSV files. None of the keys ever become filesystem paths.
+    from .novartis_schema import FILES
+
+    sizes = dict(pairs)
+    if len(pairs) != len(FILES) or set(sizes) != set(FILES):
+        raise InputError("novartis_schema")
+    if any(type(n) is not int or not 0 < n <= MAX_BYTES for n in sizes.values()):
+        raise InputError("file_size")
+    return sizes
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -166,6 +180,27 @@ class Handler(BaseHTTPRequestHandler):
     def _owner(self, cookie: str) -> str:
         return str(self.server.access.handle("authorize", cookie)[0]["owner"])
 
+    def _novartis_inputs(self, size: int) -> dict[str, bytes]:
+        from .novartis_schema import MAX_TOTAL_BYTES
+
+        headers = self.headers.get_all("X-File-Sizes", [])
+        if not 0 < size <= MAX_TOTAL_BYTES:
+            raise InputError("file_size")
+        if len(headers) != 1 or len(headers[0]) > 2048:
+            raise InputError("novartis_schema")
+        try:
+            sizes = json.loads(headers[0], object_pairs_hook=_file_sizes)
+        except (json.JSONDecodeError, RecursionError):
+            raise InputError("novartis_schema") from None
+        if not isinstance(sizes, dict) or sum(sizes.values()) != size:
+            raise InputError("file_size")
+        files = {}
+        for name, length in sizes.items():
+            files[name] = self.rfile.read(length)
+            if len(files[name]) != length:
+                raise InputError("csv")
+        return files
+
     def _verify(self, cookie: str, owner: str) -> None:
         if self._owner(cookie) != owner:
             raise AccountError("unauthorized", 401)
@@ -185,6 +220,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, body, mime + "; charset=utf-8", filename)
 
     def _study(self, action: str, cookie: str, size: int) -> None:
+        if action in _NOVARTIS:
+            owner = self._owner(cookie)
+            if owner == "guest":
+                raise AccountError("account_required", 403)
+            files = self._novartis_inputs(size)
+            self._result(action.removeprefix("novartis-"), cookie, owner, files)
+            return
         if action not in ("analyze", "validate", "export", "benchmark", "report"):
             self._json({"error": "missing"}, 404)
             return
@@ -199,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
             if not allowed:
                 raise AccountError("account_required", 403)
         if action == "validate":
-            ids = test_ids(first)
+            ids = reference_ids(first)
             validate_submission(second, ids)
             self._verify(cookie, owner)
             self._json({"count": len(ids)})
@@ -213,23 +255,35 @@ class Handler(BaseHTTPRequestHandler):
                 key = self.server.runs.submit(owner, first, second, options[0])
             self._json({"id": key})
             return
+        self._result(action, cookie, owner, {"train.csv": first, "test.csv": second})
+
+    def _result(self, action: str, cookie: str, owner: str, files: dict[str, bytes]) -> None:
         modes = self.headers.get_all("X-Export-Mode", ["full"])
         if modes not in (["full"], ["masked"]):
             raise InputError("export_mode")
-        report, submission = Pipeline().run(first, second, self.headers.get("X-Model", "ensemble"))
+        model = self.headers.get("X-Model", "ensemble")
+        novartis = "sample_submission.csv" in files
+        if novartis:
+            from .novartis import run_novartis
+
+            report, submission = run_novartis(files, model)
+        else:
+            report, submission = Pipeline().run(files["train.csv"], files["test.csv"], model)
         if action == "report":
-            html = clinical_html(report, first)
+            html = clinical_html(report, files["train.csv"])
             self._verify(cookie, owner)
             self._send(200, html, "text/html; charset=utf-8", "report.html")
             return
         masked = modes == ["masked"]
-        if masked:
+        if masked or (novartis and action == "analyze"):
             submission = masked_submission(submission)
             report["manifest"]["masked"] = hashlib.sha256(submission).hexdigest()
         self._verify(cookie, owner)
         if action == "export":
             name = "masked.csv" if masked else "submission.csv"
             self._send(200, submission, "text/csv; charset=utf-8", name)
+        elif novartis:
+            self._json({"report": report})
         else:
             self._json({"report": report, "csv": submission.decode("utf-8")})
 

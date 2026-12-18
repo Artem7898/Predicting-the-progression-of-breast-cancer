@@ -5,7 +5,7 @@
 const { inputs, checkCSV, guestRuns, accountRuns } = require('./benchmark.cjs')
 const { chromium } = require('playwright')
 const assert = require('node:assert/strict')
-const { spawn } = require('node:child_process')
+const { execFileSync, spawn } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const { mkdtemp, readFile, rm, stat } = require('node:fs/promises')
@@ -33,15 +33,88 @@ async function upload(page, root) {
   return report.manifest
 }
 
-async function exported(page, action, filename, checksum) {
+async function exported(page, action, filename, checksum, count=2) {
   const pending = page.waitForEvent('download')
   await page.locator('[data-action="'+action+'"]').click()
   const download = await pending
   assert.equal(download.suggestedFilename(), filename)
   const csv = await readFile(await download.path(), 'utf8')
   assert.equal(createHash('sha256').update(csv).digest('hex'), checksum)
-  assert.equal(csv.trim().split('\n').length, 3)
+  assert.equal(csv.trim().split('\n').length, count+1)
   return csv
+}
+
+async function novartis(page, root, dir) {
+  // Use a real directory picker and a different cohort size from the public placeholder.
+  const folder = join(dir, 'novartis')
+  execFileSync('python', ['-c', `
+import os, sys
+from pathlib import Path
+from test_novartis import sample_files
+os.umask(0o077)
+for name, raw in sample_files(n_test=7).items():
+    path = Path(sys.argv[1]) / name
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_bytes(raw)
+`, folder], {cwd:join(__dirname, '..')})
+  const action = key=>page.locator('[data-action="'+key+'"]').first().click()
+  const navigate = key=>page.locator('nav [href="#'+key+'"]').click()
+  const analyze = async key=>{
+    const pending = page.waitForResponse(root+'/api/novartis-analyze')
+    await action(key)
+    const response = await pending
+    assert(response.ok())
+    const {report,csv} = await response.json()
+    assert.equal(csv, undefined)
+    assert.equal(report.novartis.features, 57)
+    assert.equal(report.novartis.folds, 5)
+    assert(report.scores.every(row=>row.c1===null && row.score===null && Number.isFinite(row.c2)))
+    assert(report.patients.every(row=>!/[a-f0-9]{16}/.test(row.id)))
+    return report
+  }
+  await action('import')
+  await action('novartis')
+  await page.locator('#novartis-folder').setInputFiles(folder)
+  const first = await analyze('analyze')
+  await page.locator('.novartis-summary').waitFor()
+  await page.locator(".novartis-summary summary").click()
+  assert.match(await page.locator(".novartis-summary details").innerText(), /THERAPY5/)
+  const selected = first.scores.find(row=>row.model===first.model)
+  const value = await page.locator('.stat strong').last().textContent()
+  assert(Math.abs(Number(value)-selected.c2) <= 0.000051)
+  await navigate('patients')
+  await page.locator('#list tbody').waitFor()
+  assert.equal(await page.locator('#list tbody tr').count(), 7)
+  await navigate('models')
+  await page.locator('.novartis-summary').waitFor()
+  assert.equal(await page.locator('tr.chosen td').nth(1).textContent(), '—')
+  assert.equal(await page.locator('tr.chosen td').nth(3).textContent(), '—')
+  const {manifest,model} = await analyze('use-cox')
+  assert.equal(model, 'cox')
+  await page.locator('[data-action=use-ensemble]').waitFor()
+  const full = await exported(page,'export','submission.csv',manifest.submission,7)
+  const template = await readFile(join(folder,'sample_submission.csv'), 'utf8')
+  const ids = csv=>csv.trim().split('\n').slice(1).map(line=>line.split(',')[0])
+  const expected = ids(template)
+  assert(ids(full).every((id,i)=>id===expected[i]))
+  await action('formatExport')
+  const masked = await exported(page,'maskedExport','masked.csv',manifest.masked,7)
+  assert(ids(masked).every(id=>/^row-\d+$/.test(id)))
+  await navigate('validation')
+  for(const [csv,status] of [[full,'valid'],[masked,'error']]){
+    await page.locator('#submission').setInputFiles({
+      name:'submission.csv', mimeType:'text/csv', buffer:Buffer.from(csv)
+    })
+    await action('validate')
+    await page.locator('.feedback.'+status).waitFor()
+  }
+  await navigate('benchmark')
+  assert(await page.locator('#run-start').isDisabled())
+  await navigate('overview')
+  await page.locator('.novartis-summary').waitFor()
+  await action('import')
+  await action('reset')
+  await page.locator('.novartis-summary').waitFor({state:'detached'})
 }
 
 async function exercise(context, root, dir, token) {
@@ -122,6 +195,8 @@ async function exercise(context, root, dir, token) {
   const runs = token ? [] : await accountRuns(page)
   if (!token) {
     await page.locator('[data-lang="en"]').click()
+    await novartis(page, root, dir)
+    assert.equal(await page.locator('.stat strong').first().textContent(), demoSize)
     await action('import')
     await upload(page,root)
   }

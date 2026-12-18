@@ -1,7 +1,7 @@
 """Assemble deterministic study reports without exposing raw features or IDs."""
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +48,26 @@ class Pipeline:
     ) -> tuple[dict[str, Any], bytes]:
         """Build a cross-validated report and a complete submission in test order."""
         training, testing, features = self.load(train, test)
+        return self.run_frames(
+            training,
+            testing,
+            features,
+            model,
+            inputs={"train": train, "test": test},
+            eligibility=self.check_eligibility(test),
+        )
+
+    def run_frames(
+        self,
+        training: pd.DataFrame,
+        testing: pd.DataFrame,
+        features: list[str],
+        model: str,
+        *,
+        inputs: Mapping[str, bytes],
+        eligibility: dict[str, int] | None,
+    ) -> tuple[dict[str, Any], bytes]:
+        """Share reporting and export across already validated cohort formats."""
         report = self.evaluate(training, testing, features, model)
         ids = testing["USUBJID"].tolist()
         patients = report["patients"]
@@ -57,13 +77,13 @@ class Pipeline:
         report.update(
             {
                 "count": len(training),
-                "eligibility": self.check_eligibility(test),
+                "eligibility": eligibility,
                 "events": int(training["PROGRESS"].sum()),
                 "median": next((d for d, s in _curve(training) if s <= 0.5), None),
                 "curves": [_curve(training[training["STUDYTYPE"] == group]) for group in (1, 2)],
                 "manifest": {
                     name: hashlib.sha256(blob).hexdigest()
-                    for name, blob in (("train", train), ("test", test), ("submission", submission))
+                    for name, blob in {**inputs, "submission": submission}.items()
                 },
             }
         )
